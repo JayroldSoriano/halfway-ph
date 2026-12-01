@@ -1,0 +1,56 @@
+name: Refresh transit data from OpenStreetMap
+
+on:
+  schedule:
+    - cron: '17 19 * * 0' # Mondays 03:17 Manila time
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/osm/**', '.github/workflows/refresh-osm.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-osm
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Primary source: Geofabrik's daily Philippines extract, cut to Metro Manila with osmium.
+      - name: Build from Geofabrik extract
+        id: geofabrik
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+          curl -fsSL -o ph.osm.pbf https://download.geofabrik.de/asia/philippines-latest.osm.pbf
+          osmium extract -b 120.88,14.33,121.22,14.80 ph.osm.pbf -o mm.osm.pbf --overwrite
+          osmium tags-filter mm.osm.pbf r/type=route -o routes.osm.pbf --overwrite
+          osmium cat routes.osm.pbf -f opl,add_metadata=false -o routes.opl --overwrite
+          export OSM_BASE="$(osmium fileinfo -g header.option.osmosis_replication_timestamp ph.osm.pbf || true)"
+          OPL_FILE=routes.opl node scripts/osm/fetch.mjs
+
+      # Fallback: Overpass API.
+      - name: Build from Overpass
+        if: steps.geofabrik.outcome != 'success'
+        run: node scripts/osm/fetch.mjs
+
+      - name: Commit if changed
+        run: |
+          git add public/data/network.json
+          if git diff --cached --quiet; then
+            echo "No changes."
+            exit 0
+          fi
+          git config user.name "halfway-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Refresh transit network from OpenStreetMap"
+          git push

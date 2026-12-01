@@ -1,0 +1,309 @@
+// Halfway PH routing + scoring engine. Pure JS: runs in a Web Worker and in Node for tests.
+import { dist, walkSeconds, Grid } from './geo.js';
+import { legFare } from './fares.js';
+
+const RAIL = new Set(['lrt1', 'lrt2', 'mrt3']);
+const ROAD = new Set(['jeep', 'mjeep', 'bus', 'bgc', 'free', 'uv', 'p2p', 'carousel']);
+// Rush-hour slowdown by mode. The EDSA Carousel runs in its own lane, so it slows less.
+const RUSH = { carousel: 1.15, p2p: 1.35 };
+const LINE = { lrt1: 'LRT-1', lrt2: 'LRT-2', mrt3: 'MRT-3' };
+
+const ACCESS_WALK_M = 900;      // walk to/from transit
+const ACCESS_TRIKE_M = 3500;    // beyond walking: tricycle / pedicab / habal-habal
+const TRANSFER_WALK_M = 450;    // walking between stops when changing rides
+const EGRESS_M = 900;           // stop to venue
+const MAX_RIDES = 4;
+const RAIL_ACCESS_S = 150;      // stairs, ticketing, security check
+const TRIKE_SPEED = 3.5;        // m/s incl. waiting for a ride
+const RIDE_PENALTY_S = 240;     // each extra ride feels worse than its minutes
+
+export function cleanStopName(name) {
+  return name
+    .replace(/,\s*(Manila|Lungsod ng [A-Za-zñ ]+, Manila)$/i, '')
+    .replace(/,\s*Manila,\s*Manila$/i, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+,/g, ',')
+    .trim();
+}
+
+export class Engine {
+  constructor(net, venues) {
+    this.routes = net.routes;
+    this.patterns = net.patterns;
+    const n = net.stops.lat.length;
+    this.n = n;
+    this.lat = Float64Array.from(net.stops.lat, v => v / 1e5);
+    this.lon = Float64Array.from(net.stops.lon, v => v / 1e5);
+    // v2 networks store stop names as indices into a shared names table
+    const rawNames = net.names ? net.stops.name.map(i => net.names[i]) : net.stops.name;
+    this.names = rawNames.map(cleanStopName);
+    this.grid = new Grid(this.lat, this.lon);
+
+    // stop -> [patternIndex, position]
+    this.through = Array.from({ length: n }, () => []);
+    this.patterns.forEach((p, pi) => p.s.forEach((s, pos) => this.through[s].push(pi, pos)));
+
+    // rail info per pattern
+    for (const p of this.patterns) {
+      p.mode = this.routes[p.r].m;
+      p.wait = Math.min(p.h / 2, 600) + (RAIL.has(p.mode) ? RAIL_ACCESS_S : 0);
+      p.cumKm = [0];
+      for (let i = 1; i < p.s.length; i++) {
+        const a = p.s[i - 1], b = p.s[i];
+        p.cumKm.push(p.cumKm[i - 1] + dist(this.lat[a], this.lon[a], this.lat[b], this.lon[b]) / 1000);
+      }
+    }
+
+    // walking transfers
+    this.foot = Array.from({ length: n }, () => []);
+    for (let s = 0; s < n; s++) {
+      for (const [t, d] of this.grid.near(this.lat[s], this.lon[s], TRANSFER_WALK_M)) {
+        if (t !== s) this.foot[s].push(t, d);
+      }
+    }
+
+    // rail stations become venues too
+    const stationSeen = new Set();
+    const stations = [];
+    this.patterns.forEach(p => {
+      if (!RAIL.has(p.mode)) return;
+      p.s.forEach(s => {
+        const base = this.names[s].replace(/\s*(LRT|MRT)(-?\d)?\s*(Station)?$/i, '').replace(/\s+Station$/i, '').trim();
+        const key = p.mode + '|' + base.toLowerCase();
+        if (stationSeen.has(key)) return;
+        stationSeen.add(key);
+        stations.push({
+          id: 'st-' + p.mode + '-' + s,
+          name: `${base} (${LINE[p.mode]})`,
+          cat: 'station',
+          area: LINE[p.mode] + ' station',
+          lat: this.lat[s],
+          lon: this.lon[s],
+          q: 1,
+        });
+      });
+    });
+    this.venues = [...venues, ...stations];
+    for (const v of this.venues) v.egress = this.grid.near(v.lat, v.lon, EGRESS_M);
+  }
+
+  lineStations(mode) {
+    let max = 0;
+    for (const p of this.patterns) if (p.mode === mode) max = Math.max(max, p.s.length);
+    return max;
+  }
+
+  /**
+   * One-to-all frequency-based RAPTOR from an origin point.
+   * @returns rounds: [{ arr: Float64Array, par: Array }]
+   */
+  search(origin, opts = {}) {
+    const roadMult = opts.rush ? 1.45 : 1.0;
+    const n = this.n;
+    const best = new Float64Array(n).fill(Infinity);
+    const rounds = [];
+
+    const arr0 = new Float64Array(n).fill(Infinity);
+    const par0 = new Array(n);
+    let access = this.grid.near(origin.lat, origin.lon, ACCESS_WALK_M);
+    let trike = false;
+    if (access.length === 0) {
+      access = this.grid.near(origin.lat, origin.lon, ACCESS_TRIKE_M).slice(0, 25);
+      trike = true;
+    }
+    let marked = new Set();
+    for (const [s, d] of access) {
+      const t = trike ? (d * 1.3) / TRIKE_SPEED + 300 : walkSeconds(d);
+      if (t < arr0[s]) {
+        arr0[s] = t; best[s] = Math.min(best[s], t);
+        par0[s] = { kind: trike ? 'trike' : 'walk', m: d };
+        marked.add(s);
+      }
+    }
+    rounds.push({ arr: arr0, par: par0 });
+
+    for (let k = 1; k <= MAX_RIDES && marked.size; k++) {
+      const prev = rounds[k - 1].arr;
+      const arr = new Float64Array(n).fill(Infinity);
+      const par = new Array(n);
+      // collect patterns to scan, from their earliest marked position
+      const q = new Map();
+      for (const s of marked) {
+        const th = this.through[s];
+        for (let i = 0; i < th.length; i += 2) {
+          const pi = th[i], pos = th[i + 1];
+          const cur = q.get(pi);
+          if (cur === undefined || pos < cur) q.set(pi, pos);
+        }
+      }
+      const improved = new Set();
+      for (const [pi, start] of q) {
+        const p = this.patterns[pi];
+        const mult = ROAD.has(p.mode) && opts.rush ? (RUSH[p.mode] ?? roadMult) : 1;
+        let boardPos = -1, boardKey = Infinity; // boardKey = boardTime - t[boardPos]*mult
+        for (let i = start; i < p.s.length; i++) {
+          const s = p.s[i];
+          if (boardPos >= 0) {
+            const t = boardKey + p.t[i] * mult;
+            if (t < arr[s] && t < best[s]) {
+              arr[s] = t; best[s] = t;
+              par[s] = { kind: 'ride', p: pi, from: boardPos, to: i };
+              improved.add(s);
+            }
+          }
+          if (prev[s] < Infinity) {
+            const key = prev[s] + p.wait - p.t[i] * mult;
+            if (key < boardKey) { boardKey = key; boardPos = i; }
+          }
+        }
+      }
+      // walking transfers (one hop, from stops reached by a ride this round)
+      const afterFoot = new Set(improved);
+      for (const s of improved) {
+        const f = this.foot[s];
+        for (let i = 0; i < f.length; i += 2) {
+          const t2 = f[i], d = f[i + 1];
+          const t = arr[s] + walkSeconds(d);
+          if (t < arr[t2] && t < best[t2]) {
+            arr[t2] = t; best[t2] = t;
+            par[t2] = { kind: 'xfer', from: s, m: d };
+            afterFoot.add(t2);
+          }
+        }
+      }
+      rounds.push({ arr, par });
+      marked = afterFoot;
+    }
+    return { rounds, origin, trike };
+  }
+
+  /** Best way to reach a venue from a search result. */
+  reach(res, venue, discounted) {
+    const { rounds, origin } = res;
+    let bestOpt = null;
+    const direct = dist(origin.lat, origin.lon, venue.lat, venue.lon);
+    if (direct <= 1500) {
+      const t = walkSeconds(direct);
+      bestOpt = { cost: t, time: t, k: 0, stop: -1, egress: direct };
+    }
+    for (let k = 1; k < rounds.length; k++) {
+      const arr = rounds[k].arr;
+      for (const [s, d] of venue.egress) {
+        if (arr[s] === Infinity) continue;
+        const time = arr[s] + walkSeconds(d);
+        const cost = time + RIDE_PENALTY_S * (k - 1);
+        if (!bestOpt || cost < bestOpt.cost) bestOpt = { cost, time, k, stop: s, egress: d };
+      }
+    }
+    if (!bestOpt) return null;
+    const legs = this.legs(res, bestOpt, venue, discounted);
+    const fare = legs.reduce((a, l) => a + (l.fare || 0), 0);
+    const fareUnknown = legs.some(l => l.fare === null);
+    const rides = legs.filter(l => l.kind === 'ride').length;
+    return { time: bestOpt.time, fare, fareUnknown, rides, legs };
+  }
+
+  legs(res, opt, venue, discounted) {
+    const { rounds, origin } = res;
+    if (opt.k === 0) {
+      return [{ kind: 'walk', m: opt.egress, sec: opt.time, to: venue.name, final: true }];
+    }
+    const out = [];
+    let s = opt.stop, k = opt.k;
+    out.push({ kind: 'walk', m: opt.egress, sec: walkSeconds(opt.egress), to: venue.name, final: true });
+    let guard = 0;
+    while (k > 0 && guard++ < 50) {
+      const par = rounds[k].par[s];
+      if (!par) break;
+      if (par.kind === 'xfer') {
+        out.push({ kind: 'walk', m: par.m, sec: walkSeconds(par.m), to: this.names[s], xfer: true });
+        s = par.from;
+        continue;
+      }
+      const p = this.patterns[par.p];
+      const route = this.routes[p.r];
+      const fromStop = p.s[par.from];
+      const km = p.cumKm[par.to] - p.cumKm[par.from];
+      const stations = par.to - par.from + 1;
+      const fare = legFare(p.mode, km, stations, this.lineStations(p.mode), discounted);
+      const terminus = this.names[p.s[p.s.length - 1]];
+      const startT = rounds[k - 1].arr[fromStop];
+      out.push({
+        kind: 'ride', mode: p.mode, route: route.n || route.l, routeLong: route.l,
+        from: this.names[fromStop], to: this.names[s], toward: terminus,
+        stops: par.to - par.from, km, fare,
+        sec: rounds[k].arr[s] - startT,
+        fromLL: [this.lat[fromStop], this.lon[fromStop]], toLL: [this.lat[s], this.lon[s]],
+        path: p.s.slice(par.from, par.to + 1).map(i => [this.lon[i], this.lat[i]]),
+      });
+      s = fromStop;
+      k -= 1;
+    }
+    const first = rounds[0].par[s];
+    if (first) {
+      out.push({
+        kind: first.kind === 'trike' ? 'trike' : 'walk', m: first.m,
+        sec: rounds[0].arr[s], to: this.names[s], fare: first.kind === 'trike' ? null : 0,
+      });
+    }
+    return out.reverse();
+  }
+}
+
+export const PRIORITIES = {
+  fair: { max: 1.0, gap: 0.8, sum: 0.2, fare: 0.15, ride: 3, venue: 2.5 },
+  fast: { max: 0.5, gap: 0.2, sum: 1.0, fare: 0.1, ride: 2, venue: 2 },
+  cheap: { max: 0.4, gap: 0.3, sum: 0.2, fare: 1.2, ride: 2, venue: 1.5 },
+};
+
+/**
+ * @param {Engine} engine
+ * @param {{lat:number, lon:number, discounted?:boolean, name:string}[]} people
+ * @param {{priority?:string, category?:string, rush?:boolean}} opts
+ */
+export function solve(engine, people, opts = {}) {
+  const w = PRIORITIES[opts.priority || 'fair'];
+  const cat = opts.category || 'mall';
+  const searches = people.map(p => engine.search(p, opts));
+
+  // Candidate prefilter: inside the group's bounding box padded by ~3 km, then the 60 with lowest max distance.
+  const lats = people.map(p => p.lat), lons = people.map(p => p.lon);
+  const pad = 0.03;
+  const box = [Math.min(...lats) - pad, Math.max(...lats) + pad, Math.min(...lons) - pad, Math.max(...lons) + pad];
+  let cands = engine.venues.filter(v =>
+    (cat === 'any' ? true : v.cat === cat) &&
+    v.lat >= box[0] && v.lat <= box[1] && v.lon >= box[2] && v.lon <= box[3]);
+  if (cands.length < 5) cands = engine.venues.filter(v => cat === 'any' || v.cat === cat);
+  cands = cands
+    .map(v => ({ v, d: Math.max(...people.map(p => dist(p.lat, p.lon, v.lat, v.lon))) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, 60)
+    .map(x => x.v);
+
+  const scored = [];
+  for (const v of cands) {
+    const trips = searches.map((s, i) => engine.reach(s, v, people[i].discounted));
+    if (trips.some(t => !t)) continue;
+    const T = trips.map(t => t.time / 60);
+    const F = trips.map(t => t.fare);
+    const X = trips.map(t => Math.max(0, t.rides - 1));
+    const tMax = Math.max(...T), tMin = Math.min(...T);
+    const score = w.max * tMax + w.gap * (tMax - tMin) + w.sum * T.reduce((a, b) => a + b, 0)
+      + w.fare * F.reduce((a, b) => a + b, 0) + w.ride * X.reduce((a, b) => a + b, 0) - w.venue * v.q;
+    scored.push({ venue: strip(v), trips, score, tMax, gap: tMax - tMin, fareTotal: F.reduce((a, b) => a + b, 0) });
+  }
+  scored.sort((a, b) => a.score - b.score);
+
+  // Pick + diverse alternatives (>= 1.2 km from anything already chosen).
+  const chosen = [];
+  for (const s of scored) {
+    if (chosen.every(c => dist(c.venue.lat, c.venue.lon, s.venue.lat, s.venue.lon) >= 1200)) chosen.push(s);
+    if (chosen.length >= 5) break;
+  }
+  return { results: chosen, considered: scored.length, trike: searches.map(s => s.trike) };
+}
+
+function strip(v) {
+  const { egress, ...rest } = v;
+  return rest;
+}
