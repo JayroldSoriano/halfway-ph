@@ -18,34 +18,34 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      # Primary source: Geofabrik's daily Philippines extract, cut to Metro Manila with osmium.
-      - name: Build from Geofabrik extract
-        id: geofabrik
+      # Primary source: Overpass API (fast when a mirror is healthy).
+      - name: Build from Overpass
+        id: overpass
         continue-on-error: true
         timeout-minutes: 15
+        run: node scripts/osm/fetch.mjs
+
+      # Fallback: Geofabrik's daily Philippines extract (~600 MB, ~10 min to download), cut to Metro Manila with osmium.
+      - name: Build from Geofabrik extract
+        if: steps.overpass.outcome != 'success'
+        timeout-minutes: 35
         run: |
           set -euo pipefail
-          date; sudo apt-get install -y -qq --no-install-recommends osmium-tool; date
-          curl -fSL --retry 3 --connect-timeout 20 --max-time 600 -o ph.osm.pbf https://download.geofabrik.de/asia/philippines-latest.osm.pbf
-          date; ls -la ph.osm.pbf
+          sudo apt-get install -y -qq --no-install-recommends osmium-tool
+          curl -fSL --retry 2 --connect-timeout 20 --max-time 1500 -s -S -o ph.osm.pbf https://download.geofabrik.de/asia/philippines-latest.osm.pbf
+          ls -la ph.osm.pbf
           osmium extract -b 120.88,14.33,121.22,14.80 ph.osm.pbf -o mm.osm.pbf --overwrite
           osmium tags-filter mm.osm.pbf r/type=route -o routes.osm.pbf --overwrite
           osmium cat routes.osm.pbf -f opl,add_metadata=false -o routes.opl --overwrite
           export OSM_BASE="$(osmium fileinfo -g header.option.osmosis_replication_timestamp ph.osm.pbf || true)"
           OPL_FILE=routes.opl node scripts/osm/fetch.mjs
-
-      # Fallback: Overpass API.
-      - name: Build from Overpass
-        if: steps.geofabrik.outcome != 'success'
-        timeout-minutes: 20
-        run: node scripts/osm/fetch.mjs
 
       - name: Commit if changed
         run: |

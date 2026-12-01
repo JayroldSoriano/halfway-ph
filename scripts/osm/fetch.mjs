@@ -11,33 +11,37 @@ const SEL = `rel["type"="route"]["route"~"^(bus|share_taxi|minibus|light_rail|su
 const CHUNK = 80; // relations per geometry request: one big request tends to time out or get cut off
 
 const MIRRORS = [
+  'https://overpass.private.coffee/api/interpreter',
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
-  'https://overpass.private.coffee/api/interpreter',
 ];
+let preferred = 0; // stick with the mirror that last answered
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const root = path.join(here, '..', '..');
 
 async function query(q) {
   let lastErr;
-  for (const url of MIRRORS) {
+  const order = [...MIRRORS.slice(preferred), ...MIRRORS.slice(0, preferred)];
+  for (const url of order) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json', 'User-Agent': 'halfway-ph/1.0 (https://github.com/JayroldSoriano/halfway-ph)' },
           body: 'data=' + encodeURIComponent(q),
+          signal: AbortSignal.timeout(240_000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
         if (!json.elements?.length) throw new Error('empty result');
         console.log(`  ${url}: ${json.elements.length} elements`);
+        preferred = MIRRORS.indexOf(url);
         return json;
       } catch (e) {
         lastErr = e;
         console.warn(`  ${url} attempt ${attempt} failed: ${e.message}`);
-        await new Promise(r => setTimeout(r, 5000 * attempt));
+        await new Promise(r => setTimeout(r, 3000 * attempt));
       }
     }
   }
