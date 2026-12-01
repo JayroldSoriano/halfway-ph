@@ -2,3 +2,4 @@ node_modules
 dist
 .gtfs
 .DS_Store
+.osm
