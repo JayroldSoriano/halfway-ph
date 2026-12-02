@@ -40,8 +40,10 @@ if (isPostHogEnabled) {
   if (!host) console.warn('VITE_POSTHOG_HOST is not set; analytics are off.');
 }
 
-export const track = (event, props) => {
-  if (isPostHogEnabled) posthog.capture(event, props);
+// `leaving` sends at once: taps that open Google Maps or the share sheet can
+// background the page before the normal batch is flushed.
+export const track = (event, props, { leaving = false } = {}) => {
+  if (isPostHogEnabled) posthog.capture(event, props, leaving ? { send_instantly: true } : undefined);
 };
 
 export default posthog;

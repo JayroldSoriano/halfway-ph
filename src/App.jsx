@@ -161,6 +161,7 @@ export default function App() {
     const text = shareText(current, groupPeople, link);
     try {
       const shareMethod = navigator.share ? 'native' : 'clipboard';
+      track('share_tapped', { share_method: shareMethod, rank: selected + 1 }, { leaving: true });
       if (navigator.share) await navigator.share({ title: 'Meetup spot', text });
       else { await navigator.clipboard.writeText(text); setNotice('Copied the plan and link. Paste it in your group chat.'); }
       track('meetup_shared', { share_method: shareMethod, rank: selected + 1 });
@@ -169,7 +170,7 @@ export default function App() {
   };
 
   const trackExternalResource = destination => {
-    track('external_resource_opened', { destination });
+    track('external_resource_opened', { destination }, { leaving: true });
   };
 
   return (
@@ -273,7 +274,7 @@ export default function App() {
             colors={colorsForGroup}
             onShare={share}
             onDirectionsOpen={() => {
-              track('directions_opened', { direction_mode: 'transit', rank: selected + 1 });
+              track('directions_opened', { direction_mode: 'transit', rank: selected + 1 }, { leaving: true });
             }}
           />
         )}
