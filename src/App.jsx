@@ -3,6 +3,8 @@ import MapView from './MapView.jsx';
 import { searchPlaces, reverseLabel, matchLocal } from './lib/places.js';
 import { readHash, writeHash, mapsUrl, shareText, formatFare } from './lib/share.js';
 import { FARES_AS_OF } from './engine/fares.js';
+import posthog, { isPostHogEnabled } from './posthog.js';
+import { posthogLogger } from './posthog-logger.js';
 
 const COLORS = ['#C8352B', '#1F5FBF', '#1E7B4F', '#C46A12', '#9C2F7A', '#0E7C86'];
 const MAX_PEOPLE = 6;
@@ -52,18 +54,45 @@ export default function App() {
   const worker = useRef(null);
   const reqId = useRef(0);
   const autoRan = useRef(false);
+  const captureSearch = useRef(null);
 
   useEffect(() => {
     const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
     worker.current = w;
     w.onmessage = e => {
       const msg = e.data;
-      if (msg.type === 'ready') { setVenues(msg.venues); setMeta(msg.meta); setStatus('ready'); }
-      else if (msg.type === 'error') { setStatus(s => (s === 'loading' ? 'error' : s)); setBusy(false); setNotice(msg.message); }
+      if (msg.type === 'ready') {
+        setVenues(msg.venues);
+        setMeta(msg.meta);
+        setStatus('ready');
+        posthogLogger.info('transit routing data ready', {
+          venue_count: msg.venues.length,
+          route_count: msg.meta.routes,
+        });
+      }
+      else if (msg.type === 'error') { setStatus(s => (s === 'loading' ? 'error' : s)); setBusy(false); setNotice(msg.message); captureSearch.current = null; }
       else if (msg.type === 'result' && msg.id === reqId.current) {
         setSolved(prev => ({ res: msg.res, people: prev?.pending || [] }));
         setSelected(0);
         setBusy(false);
+        const search = captureSearch.current;
+        if (search && isPostHogEnabled) {
+          posthog.capture('meetup_search_completed', {
+            category: search.category,
+            priority: search.priority,
+            rush_hour: search.rush,
+            group_size: search.groupSize,
+            result_count: msg.res.results.length,
+            considered_venues_count: msg.res.considered,
+            calculation_duration_ms: Math.round(msg.ms),
+          });
+        }
+        posthogLogger.info('meetup search completed', {
+          result_count: msg.res.results.length,
+          considered_venues_count: msg.res.considered,
+          calculation_duration_ms: Math.round(msg.ms),
+        });
+        captureSearch.current = null;
         if (msg.res.results.length) setEditing(false);
       }
     };
@@ -73,9 +102,10 @@ export default function App() {
   const located = people.filter(p => p.lat != null);
   const canSolve = status === 'ready' && located.length >= 2 && !busy;
 
-  const run = useCallback(() => {
+  const run = useCallback((userInitiated = false) => {
     const group = people.filter(p => p.lat != null);
     if (group.length < 2 || !worker.current) return;
+    captureSearch.current = userInitiated ? { category, priority, rush, groupSize: group.length } : null;
     setBusy(true);
     setNotice('');
     setSolved(prev => ({ ...(prev || {}), pending: group }));
@@ -127,9 +157,16 @@ export default function App() {
       writeHash({ people: groupPeople, category, priority, rush });
     const text = shareText(current, groupPeople, link);
     try {
+      const shareMethod = navigator.share ? 'native' : 'clipboard';
       if (navigator.share) await navigator.share({ title: 'Meetup spot', text });
       else { await navigator.clipboard.writeText(text); setNotice('Copied the plan and link. Paste it in your group chat.'); }
+      if (isPostHogEnabled) posthog.capture('meetup_shared', { share_method: shareMethod });
+      posthogLogger.info('meetup plan shared', { share_method: shareMethod });
     } catch { /* share sheet dismissed */ }
+  };
+
+  const trackExternalResource = destination => {
+    if (isPostHogEnabled) posthog.capture('external_resource_opened', { destination });
   };
 
   return (
@@ -207,7 +244,7 @@ export default function App() {
           </section>
 
           <div className="action">
-            <button type="button" className="primary" disabled={!canSolve} onClick={run}>
+            <button type="button" className="primary" disabled={!canSolve} onClick={() => run(true)}>
               {busy ? 'Finding a spot…' : 'Find a meetup spot'}
             </button>
             {status === 'loading' && <p className="hint">Loading commute routes…</p>}
@@ -232,6 +269,9 @@ export default function App() {
             people={groupPeople}
             colors={colorsForGroup}
             onShare={share}
+            onDirectionsOpen={() => {
+              if (isPostHogEnabled) posthog.capture('directions_opened', { direction_mode: 'transit' });
+            }}
           />
         )}
 
@@ -240,7 +280,7 @@ export default function App() {
             <summary>How this works</summary>
             <p>Halfway checks every landmark near your group and scores each one by how long and how much each person's commute would be. "Fairest" favours the spot where the longest trip is shortest and trips are closest in length.</p>
             <p>Routes and malls come from OpenStreetMap, where volunteers map the jeepney, bus, EDSA Carousel, LRT and MRT lines of Metro Manila and nearby provinces{meta?.osmBase ? `. This copy was updated ${new Date(meta.osmBase).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}` : ''}{meta?.routes ? ` and has ${meta.routes} routes` : ''}. Jeepneys and buses stop where you flag them, so times are estimates. Fares as of {new Date(FARES_AS_OF).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}, including the 50% MRT-3 and LRT-2 discount. Tricycle, UV Express and P2P fares vary and aren't counted.</p>
-            <p>Missing or wrong route? Fix it on <a href="https://www.openstreetmap.org/" target="_blank" rel="noreferrer">OpenStreetMap</a> and Halfway picks it up within a week. Code: <a href="https://github.com/JayroldSoriano/halfway-ph" target="_blank" rel="noreferrer">github.com/JayroldSoriano/halfway-ph</a>.</p>
+            <p>Missing or wrong route? Fix it on <a href="https://www.openstreetmap.org/" target="_blank" rel="noreferrer" onClick={() => trackExternalResource('openstreetmap')}>OpenStreetMap</a> and Halfway picks it up within a week. Code: <a href="https://github.com/JayroldSoriano/halfway-ph" target="_blank" rel="noreferrer" onClick={() => trackExternalResource('github')}>github.com/JayroldSoriano/halfway-ph</a>.</p>
             <p>Your locations stay in your browser and in the link you share. Nothing is stored on a server. Map and route data © OpenStreetMap contributors (ODbL), tiles by OpenFreeMap, place search by Photon.</p>
           </details>
         </footer>
@@ -385,7 +425,7 @@ function PlaceField({ person, venues, onChoose }) {
   );
 }
 
-function Results({ result, results, selected, onSelect, people, colors, onShare }) {
+function Results({ result, results, selected, onSelect, people, colors, onShare, onDirectionsOpen }) {
   const scale = Math.max(...results.flatMap(r => r.trips.map(t => t.time)));
   const [openSteps, setOpenSteps] = useState(() => new Set([0]));
   useEffect(() => { setOpenSteps(new Set([0])); }, [result]);
@@ -435,7 +475,7 @@ function Results({ result, results, selected, onSelect, people, colors, onShare 
                 <ol className="steps">
                   {t.legs.map((l, k) => <Step key={k} leg={l} venue={result.venue} />)}
                 </ol>
-                <a className="maps-btn" href={mapsUrl(people[i], result.venue)} target="_blank" rel="noreferrer">
+                <a className="maps-btn" href={mapsUrl(people[i], result.venue)} target="_blank" rel="noreferrer" onClick={onDirectionsOpen}>
                   Open in Google Maps
                 </a>
               </div>

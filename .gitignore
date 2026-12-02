@@ -3,3 +3,4 @@ dist
 .gtfs
 .DS_Store
 .osm
+.env
