@@ -84,6 +84,7 @@ export default function App() {
             rush_hour: search.rush,
             group_size: search.groupSize,
             result_count: msg.res.results.length,
+            top_venue: msg.res.results[0]?.venue.name,
             considered_venues_count: msg.res.considered,
             calculation_duration_ms: Math.round(msg.ms),
           });
@@ -149,7 +150,7 @@ export default function App() {
   const onSelectAlt = useCallback(i => {
     const others = results.map((_, k) => k).filter(k => k !== selected);
     setSelected(others[i]);
-    track('alternative_selected', { rank: others[i] + 1, via: 'list' });
+    track('alternative_selected', { rank: others[i] + 1, venue: results[others[i]]?.venue.name, via: 'list' });
   }, [results, selected]);
   const mapPeople = solved && results.length ? groupPeople : people;
   const mapColors = solved && results.length ? colorsForGroup : people.map((_, i) => COLORS[i]);
@@ -161,10 +162,10 @@ export default function App() {
     const text = shareText(current, groupPeople, link);
     try {
       const shareMethod = navigator.share ? 'native' : 'clipboard';
-      track('share_tapped', { share_method: shareMethod, rank: selected + 1 }, { leaving: true });
+      track('share_tapped', { share_method: shareMethod, rank: selected + 1, venue: current.venue.name }, { leaving: true });
       if (navigator.share) await navigator.share({ title: 'Meetup spot', text });
       else { await navigator.clipboard.writeText(text); setNotice('Copied the plan and link. Paste it in your group chat.'); }
-      track('meetup_shared', { share_method: shareMethod, rank: selected + 1 });
+      track('meetup_shared', { share_method: shareMethod, rank: selected + 1, venue: current.venue.name });
       posthogLogger.info('meetup plan shared', { share_method: shareMethod });
     } catch { /* share sheet dismissed */ }
   };
@@ -269,12 +270,12 @@ export default function App() {
             result={current}
             results={results}
             selected={selected}
-            onSelect={i => { if (i !== selected) track('alternative_selected', { rank: i + 1, via: 'tabs' }); setSelected(i); }}
+            onSelect={i => { if (i !== selected) track('alternative_selected', { rank: i + 1, venue: results[i]?.venue.name, via: 'tabs' }); setSelected(i); }}
             people={groupPeople}
             colors={colorsForGroup}
             onShare={share}
             onDirectionsOpen={() => {
-              track('directions_opened', { direction_mode: 'transit', rank: selected + 1 }, { leaving: true });
+              track('directions_opened', { direction_mode: 'transit', rank: selected + 1, venue: current?.venue.name }, { leaving: true });
             }}
           />
         )}
@@ -285,7 +286,7 @@ export default function App() {
             <p>Halfway checks every landmark near your group and scores each one by how long and how much each person's commute would be. "Fairest" favours the spot where the longest trip is shortest and trips are closest in length.</p>
             <p>Routes and malls come from OpenStreetMap, where volunteers map the jeepney, bus, EDSA Carousel, LRT and MRT lines of Metro Manila and nearby provinces{meta?.osmBase ? `. This copy was updated ${new Date(meta.osmBase).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}` : ''}{meta?.routes ? ` and has ${meta.routes} routes` : ''}. Jeepneys and buses stop where you flag them, so times are estimates. Fares as of {new Date(FARES_AS_OF).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}, including the 50% MRT-3 and LRT-2 discount. Tricycle, UV Express and P2P fares vary and aren't counted.</p>
             <p>Missing or wrong route? Fix it on <a href="https://www.openstreetmap.org/" target="_blank" rel="noreferrer" onClick={() => trackExternalResource('openstreetmap')}>OpenStreetMap</a> and Halfway picks it up within a week. Code: <a href="https://github.com/JayroldSoriano/halfway-ph" target="_blank" rel="noreferrer" onClick={() => trackExternalResource('github')}>github.com/JayroldSoriano/halfway-ph</a>.</p>
-            <p>Your locations stay in your browser and in the link you share. Halfway counts anonymous usage (searches, shares, which result you pick) to improve the app, never names, addresses or places you type. Map and route data © OpenStreetMap contributors (ODbL), tiles by OpenFreeMap, place search by Photon.</p>
+            <p>Your locations stay in your browser and in the link you share. Halfway counts anonymous usage (searches, shares, which result you pick) to improve the app, never names, addresses or places you type. The only place it records is the public venue Halfway picked. Map and route data © OpenStreetMap contributors (ODbL), tiles by OpenFreeMap, place search by Photon.</p>
           </details>
         </footer>
       </aside>
