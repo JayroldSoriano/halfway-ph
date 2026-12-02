@@ -39,12 +39,12 @@ export function readHash(hash) {
 }
 
 export function mapsUrl(person, venue, mode = 'transit') {
-  const dest = encodeURIComponent(`${venue.name}, ${venue.area || 'Metro Manila'}`);
+  const dest = encodeURIComponent([venue.name, venue.area, 'Philippines'].filter(Boolean).join(', '));
   return `https://www.google.com/maps/dir/?api=1&origin=${person.lat},${person.lon}&destination=${dest}&travelmode=${mode}`;
 }
 
 export function shareText(result, people, link) {
-  const lines = [`Let's meet at ${result.venue.name} (${result.venue.area}).`];
+  const lines = [`Let's meet at ${result.venue.name}${result.venue.area ? ` (${result.venue.area})` : ''}.`];
   result.trips.forEach((t, i) => {
     lines.push(`${people[i].name}: about ${Math.round(t.time / 60)} min, ₱${formatFare(t.fare)}${t.fareUnknown ? '+' : ''}`);
   });

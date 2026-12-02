@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildNetwork } from './build-network.js';
 import { oplToElements } from './opl.js';
+import { REGION_OVERPASS } from './region.js';
 
-const BBOX = '14.33,120.88,14.80,121.22'; // south,west,north,east
+const BBOX = REGION_OVERPASS; // south,west,north,east
 const SEL = `rel["type"="route"]["route"~"^(bus|share_taxi|minibus|light_rail|subway|train)$"](${BBOX})`;
 const CHUNK = 80; // relations per geometry request: one big request tends to time out or get cut off
 
@@ -66,13 +67,14 @@ async function download() {
   }
   elements.push(...(await query(`[out:json][timeout:240];${SEL}->.r;way(r.r);out tags;`)).elements);
   elements.push(...(await query(`[out:json][timeout:240];${SEL}->.r;node(r.r);out body;`)).elements);
+  elements.push(...(await query(`[out:json][timeout:180];nwr["shop"="mall"]["name"](${BBOX});out center tags;`)).elements);
   return { osm3s: idsRes.osm3s, elements };
 }
 
 const osm = await download();
 const { network, stats } = buildNetwork(osm);
 console.log(JSON.stringify(stats));
-if (stats.routes < 200) throw new Error(`Only ${stats.routes} routes built; refusing to overwrite the network.`);
+if (stats.routes < 300) throw new Error(`Only ${stats.routes} routes built; refusing to overwrite the network.`);
 const dest = path.join(root, 'public', 'data', 'network.json');
 fs.mkdirSync(path.dirname(dest), { recursive: true });
 fs.writeFileSync(dest, JSON.stringify(network));

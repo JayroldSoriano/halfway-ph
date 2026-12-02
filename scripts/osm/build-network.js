@@ -4,6 +4,8 @@
 // Input: Overpass JSON with route relations (out body), their ways (out geom) and member nodes (out body).
 // Output: { v, source, built, osmBase, stops:{lat,lon,name}, routes:[{n,l,m,osm}], patterns:[{r,s,t,h}] }
 
+import { REGION } from './region.js';
+
 const R = 6371000;
 const RAD = Math.PI / 180;
 function dist(a, b) {
@@ -144,9 +146,37 @@ function centroid(geom) {
   return { lat: la / geom.length, lon: lo / geom.length };
 }
 
-export function buildNetwork(osm, { bbox = [14.33, 120.88, 14.80, 121.22] } = {}) {
+// Malls people know by name rank higher as meetup spots.
+const BIG_MALL = /^(SM (City|Mall|Megamall|Center|Aura|Southmall|North EDSA|Fairview|Seaside)|SM Megamall|Robinsons (Place|Galleria|Magnolia|Metro East|Town Mall)|Ayala Malls|Glorietta|Greenbelt|TriNoma|Trinoma|UP Town Center|Festival Mall|Alabang Town Center|Market! Market!|Gateway Mall|Shangri-La|Uptown Mall|Bonifacio High Street|Eastwood Mall|Vista Mall|Fairview Terraces|Power Plant|Lucky Chinatown|Fisher Mall|Evia|The District|Ever Gotesco|Waltermart|Walter Mart|Starmall|Sta\.? Lucia)/i;
+const KNOWN_MALL = /(mall|plaza|center|centre|town|square|galleria|lifestyle|market|terminal|arcade|commercial)/i;
+
+function venueFrom(e, ways) {
+  const t = e.tags || {};
+  const name = (t.name || '').trim();
+  if (!name || t.shop !== 'mall') return null;
+  let p = null;
+  if (e.type === 'node') p = { lat: e.lat, lon: e.lon };
+  else if (e.center) p = { lat: e.center.lat, lon: e.center.lon };
+  else if (e.type === 'way' && e.geometry?.length) p = centroid(e.geometry.filter(Boolean));
+  else if (e.type === 'relation') {
+    const pts = [];
+    for (const m of e.members || []) {
+      const g = m.geometry || ways.get(m.ref)?.geometry;
+      if (m.type === 'way' && g) pts.push(...g.filter(Boolean));
+    }
+    if (pts.length) p = centroid(pts);
+  }
+  if (!p || p.lat == null) return null;
+  const q = BIG_MALL.test(name) ? 3 : KNOWN_MALL.test(name) ? 2 : 1;
+  const area = t['addr:city'] || t['addr:municipality'] || t['is_in:city'] || '';
+  return { id: `osm-${e.type[0]}${e.id}`, name, cat: 'mall', area, lat: +p.lat.toFixed(5), lon: +p.lon.toFixed(5), q, kind: e.type };
+}
+
+export function buildNetwork(osm, { bbox = REGION } = {}) {
   const rels = [], ways = new Map(), nodes = new Map();
+  const mallEls = [];
   for (const e of osm.elements) {
+    if (e.tags?.shop === 'mall') { mallEls.push(e); if (e.type !== 'way') continue; }
     if (e.type === 'relation') rels.push(e);
     else if (e.type === 'way') ways.set(e.id, e);
     else if (e.type === 'node') nodes.set(e.id, e);
@@ -259,19 +289,33 @@ export function buildNetwork(osm, { bbox = [14.33, 120.88, 14.80, 121.22] } = {}
     patterns.push({ r: routes.length - 1, s, t, h: cfg.headway });
   }
 
+  // Malls from OSM, deduped (a mall is often mapped as both a node and an outline).
+  const venues = [];
+  const typeRank = { relation: 0, way: 1, node: 2 };
+  const malls = mallEls.map(e => venueFrom(e, ways)).filter(v => v && v.q >= 2 && inBox(v))
+    .sort((a, b) => typeRank[a.kind] - typeRank[b.kind]);
+  for (const v of malls) {
+    const key = v.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (venues.some(u => u.key === key && dist(u, v) < 600)) continue;
+    venues.push({ ...v, key });
+  }
+  for (const v of venues) { delete v.key; delete v.kind; }
+
   const counts = {};
   for (const r of routes) counts[r.m] = (counts[r.m] || 0) + 1;
   return {
     network: {
       v: 2,
-      source: 'OpenStreetMap contributors (ODbL). Route relations for Metro Manila jeepneys, buses, EDSA Carousel, LRT and MRT.',
+      source: 'OpenStreetMap contributors (ODbL). Route relations and malls for Greater Manila: jeepneys, buses, EDSA Carousel, LRT and MRT.',
       built: new Date().toISOString().slice(0, 10),
       osmBase: osm.osm3s?.timestamp_osm_base || null,
+      region: bbox,
+      venues,
       names,
       stops,
       routes,
       patterns,
     },
-    stats: { relations: rels.length, routes: routes.length, stops: stops.lat.length, counts, skipped },
+    stats: { relations: rels.length, routes: routes.length, stops: stops.lat.length, malls: venues.length, counts, skipped },
   };
 }

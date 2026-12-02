@@ -137,7 +137,7 @@ export default function App() {
       <aside className="panel">
         <header className="masthead">
           <h1 className="wordmark">Halfway</h1>
-          <p className="lede">Find a fair place to meet in Metro Manila, based on each person's commute time and fare.</p>
+          <p className="lede">Find a fair place to meet around Metro Manila, Cavite, Laguna, Rizal and Bulacan, based on each person's commute time and fare.</p>
         </header>
 
         {!editing && current ? (
@@ -220,7 +220,7 @@ export default function App() {
         {notice && <p className="notice" role="status">{notice}</p>}
 
         {solved?.res && !busy && results.length === 0 && (
-          <p className="error">No {category === 'any' ? 'place' : CATEGORIES.find(c => c[0] === category)[1].toLowerCase()} works for everyone by commute. Try "Anywhere", or check that each starting point is inside Metro Manila.</p>
+          <p className="error">No {category === 'any' ? 'place' : CATEGORIES.find(c => c[0] === category)[1].toLowerCase()} works for everyone by commute. Try "Anywhere", or check that each starting point is within Metro Manila or the nearby towns of Cavite, Laguna, Rizal and Bulacan.</p>
         )}
 
         {current && (
@@ -239,7 +239,7 @@ export default function App() {
           <details>
             <summary>How this works</summary>
             <p>Halfway checks every landmark near your group and scores each one by how long and how much each person's commute would be. "Fairest" favours the spot where the longest trip is shortest and trips are closest in length.</p>
-            <p>Routes come from OpenStreetMap, where volunteers map Metro Manila's jeepney, bus, EDSA Carousel, LRT and MRT lines{meta?.osmBase ? `. This copy was updated ${new Date(meta.osmBase).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}` : ''}{meta?.routes ? ` and has ${meta.routes} routes` : ''}. Jeepneys and buses stop where you flag them, so times are estimates. Fares as of {new Date(FARES_AS_OF).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}, including the 50% MRT-3 and LRT-2 discount. Tricycle, UV Express and P2P fares vary and aren't counted.</p>
+            <p>Routes and malls come from OpenStreetMap, where volunteers map the jeepney, bus, EDSA Carousel, LRT and MRT lines of Metro Manila and nearby provinces{meta?.osmBase ? `. This copy was updated ${new Date(meta.osmBase).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}` : ''}{meta?.routes ? ` and has ${meta.routes} routes` : ''}. Jeepneys and buses stop where you flag them, so times are estimates. Fares as of {new Date(FARES_AS_OF).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}, including the 50% MRT-3 and LRT-2 discount. Tricycle, UV Express and P2P fares vary and aren't counted.</p>
             <p>Missing or wrong route? Fix it on <a href="https://www.openstreetmap.org/" target="_blank" rel="noreferrer">OpenStreetMap</a> and Halfway picks it up within a week. Code: <a href="https://github.com/JayroldSoriano/halfway-ph" target="_blank" rel="noreferrer">github.com/JayroldSoriano/halfway-ph</a>.</p>
             <p>Your locations stay in your browser and in the link you share. Nothing is stored on a server. Map and route data © OpenStreetMap contributors (ODbL), tiles by OpenFreeMap, place search by Photon.</p>
           </details>
@@ -398,7 +398,7 @@ function Results({ result, results, selected, onSelect, people, colors, onShare 
       <div className="pick">
         <p className="pick-kicker">{selected === 0 ? 'Best spot' : 'Other option'}</p>
         <h2 className="pick-name">{result.venue.name}</h2>
-        <p className="pick-area">{result.venue.area}</p>
+        {result.venue.area && <p className="pick-area">{result.venue.area}</p>}
         <p className="pick-why">
           {result.trips.length === 2
             ? `Trips differ by ${mins(longest - shortest)} min. The longer one is ${mins(longest)} min.`

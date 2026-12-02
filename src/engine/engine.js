@@ -102,7 +102,10 @@ export class Engine {
         });
       });
     });
-    this.venues = [...venues, ...stations];
+    // Malls come from OpenStreetMap when the network has them; the curated list then only adds parks and landmarks.
+    const osmMalls = Array.isArray(net.venues) && net.venues.length > 20 ? net.venues : null;
+    const curated = osmMalls ? venues.filter(v => v.cat !== 'mall') : venues;
+    this.venues = [...(osmMalls || []), ...curated, ...stations];
     for (const v of this.venues) v.egress = this.grid.near(v.lat, v.lon, EGRESS_M);
   }
 
