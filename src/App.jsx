@@ -26,6 +26,10 @@ const PRIORITIES = [
 let seq = 0;
 const newPerson = name => ({ id: 'p' + seq++, name, label: '', lat: null, lon: null, discounted: false });
 
+// Hail points are named "Along <road>"; unnamed stops "near <stop>". Phrase them naturally.
+const atStop = n => (/^along /i.test(n) ? `along ${n.slice(6)}` : /^near /i.test(n) || n === 'an unmarked stop' ? n : `at ${n}`);
+const toStop = n => (/^along /i.test(n) ? `the stop along ${n.slice(6)}` : /^near /i.test(n) ? `the stop ${n}` : n);
+
 const mins = s => Math.max(1, Math.round(s / 60));
 const metres = m => (m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${(m / 1000).toFixed(1)} km`);
 
@@ -473,7 +477,7 @@ function Step({ leg, venue }) {
   if (leg.kind === 'walk') {
     return (
       <li className="step walk">
-        <p>Walk {metres(leg.m)} to {leg.final ? venue.name : leg.to}</p>
+        <p>Walk {metres(leg.m)} to {leg.final ? venue.name : toStop(leg.to)}</p>
         <p className="step-meta">{mins(leg.sec)} min</p>
       </li>
     );
@@ -481,7 +485,7 @@ function Step({ leg, venue }) {
   if (leg.kind === 'trike') {
     return (
       <li className="step walk">
-        <p>Take a tricycle to {leg.to}, about {metres(leg.m * 1.3)}</p>
+        <p>Take a tricycle to {toStop(leg.to)}, about {metres(leg.m * 1.3)}</p>
         <p className="step-meta">{mins(leg.sec)} min incl. waiting. Fare varies.</p>
       </li>
     );
@@ -498,7 +502,7 @@ function Step({ leg, venue }) {
       ) : (
         <>
           <span className="plate sign"><span className="plate-mode">{MODE_NAME[leg.mode]}{leg.route && leg.route !== leg.routeLong ? ` ${leg.route}` : ''}</span>{leg.routeLong}</span>
-          <p>Board at {leg.from}. Get off at {leg.to}.</p>
+          <p>Board {atStop(leg.from)}. Get off {atStop(leg.to)}.</p>
         </>
       )}
       <p className="step-meta">{mins(leg.sec)} min, {fareText(leg.fare)}</p>

@@ -63,7 +63,7 @@ export function classify(tags) {
 
 function cleanName(tags) {
   let n = tags.name || [tags.from, tags.to].filter(Boolean).join(' – ') || tags.ref || 'Unnamed route';
-  n = n.replace(/^(Jeepney|Modern PUJ|Bus|City Bus|PUJ)\s*(Route)?\s*[A-Z]?\d*[A-Z]?:\s*/i, '');
+  n = n.replace(/^((Modern\s+)?(PUJ|Jeepney|City\s+Bus|Bus)\s+)?(Route)?\s*[A-Z]?\d*[A-Z]?\s*:\s*/i, '');
   n = n.replace(/\s*\((north|south|east|west|in|out)bound\)\s*$/i, '');
   n = n.replace(/\s*(→|->)\s*/g, ' – ').replace(/\s*–\s*/g, ' – ');
   return n.trim();
@@ -231,6 +231,8 @@ export function buildNetwork(osm, { bbox = [14.33, 120.88, 14.80, 121.22] } = {}
       if (!points.some(s => total - s.along < 120)) points.push({ along: total, lat: end.lat, lon: end.lon, name: end.road ? `Along ${end.road}` : '', key: `v${rel.id}_end` });
       points.sort((a, b) => a.along - b.along);
     }
+    // Stations without a name aren't usable as boarding points on rail lines.
+    if (!cfg.hail) points = points.filter(p => p.name);
     // Name unnamed points by their road.
     for (const s of points) {
       if (!s.name) { const pt = pointAt(line, s.along); s.name = pt.road ? `Along ${pt.road}` : 'Unnamed stop'; }

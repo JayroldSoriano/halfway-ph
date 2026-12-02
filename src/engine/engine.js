@@ -26,6 +26,14 @@ export function cleanStopName(name) {
     .trim();
 }
 
+const isRealName = s => !!s && /[A-Za-z]{2}/.test(s) && !/^(unnamed stop|stop|bus stop)$/i.test(s);
+export function cleanRouteName(s) {
+  return (s || '')
+    .replace(/^((modern\s+)?(puj|jeepney|city\s+bus|bus)\s+)?route\s*[A-Z]?\d+[A-Z]?\s*:\s*/i, '')
+    .replace(/\)\s*$/, m => (s.includes('(') ? m : ''))
+    .trim();
+}
+
 export class Engine {
   constructor(net, venues) {
     this.routes = net.routes;
@@ -38,6 +46,16 @@ export class Engine {
     const rawNames = net.names ? net.stops.name.map(i => net.names[i]) : net.stops.name;
     this.names = rawNames.map(cleanStopName);
     this.grid = new Grid(this.lat, this.lon);
+    // Stops OSM leaves unnamed get a name from the closest named stop, so directions never say "Unnamed stop".
+    const named = i => isRealName(this.names[i]) && !this.names[i].startsWith('near ');
+    for (let i = 0; i < n; i++) {
+      if (isRealName(this.names[i])) continue;
+      const near = this.grid.near(this.lat[i], this.lon[i], 400).find(([j]) => j !== i && named(j));
+      const nm = near && this.names[near[0]];
+      this.names[i] = !nm ? 'an unmarked stop' : nm.startsWith('Along ') ? nm : `near ${nm}`;
+    }
+    // Route names: drop "Route 12:" style prefixes and stray brackets left in OSM names.
+    this.routes = this.routes.map(r => ({ ...r, l: cleanRouteName(r.l) }));
 
     // stop -> [patternIndex, position]
     this.through = Array.from({ length: n }, () => []);
@@ -68,6 +86,7 @@ export class Engine {
     this.patterns.forEach(p => {
       if (!RAIL.has(p.mode)) return;
       p.s.forEach(s => {
+        if (!isRealName(this.names[s]) || /^(Along|near) /.test(this.names[s]) || this.names[s] === 'an unmarked stop') return;
         const base = this.names[s].replace(/\s*(LRT|MRT)(-?\d)?\s*(Station)?$/i, '').replace(/\s+Station$/i, '').trim();
         const key = p.mode + '|' + base.toLowerCase();
         if (stationSeen.has(key)) return;
