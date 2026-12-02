@@ -3,7 +3,7 @@ import MapView from './MapView.jsx';
 import { searchPlaces, reverseLabel, matchLocal } from './lib/places.js';
 import { readHash, writeHash, mapsUrl, shareText, formatFare } from './lib/share.js';
 import { FARES_AS_OF } from './engine/fares.js';
-import posthog, { isPostHogEnabled } from './posthog.js';
+import { track } from './posthog.js';
 import { posthogLogger } from './posthog-logger.js';
 
 const COLORS = ['#C8352B', '#1F5FBF', '#1E7B4F', '#C46A12', '#9C2F7A', '#0E7C86'];
@@ -76,8 +76,9 @@ export default function App() {
         setSelected(0);
         setBusy(false);
         const search = captureSearch.current;
-        if (search && isPostHogEnabled) {
-          posthog.capture('meetup_search_completed', {
+        if (search) {
+          track('meetup_search_completed', {
+            source: search.source,
             category: search.category,
             priority: search.priority,
             rush_hour: search.rush,
@@ -102,10 +103,10 @@ export default function App() {
   const located = people.filter(p => p.lat != null);
   const canSolve = status === 'ready' && located.length >= 2 && !busy;
 
-  const run = useCallback((userInitiated = false) => {
+  const run = useCallback((source = null) => {
     const group = people.filter(p => p.lat != null);
     if (group.length < 2 || !worker.current) return;
-    captureSearch.current = userInitiated ? { category, priority, rush, groupSize: group.length } : null;
+    captureSearch.current = source ? { source, category, priority, rush, groupSize: group.length } : null;
     setBusy(true);
     setNotice('');
     setSolved(prev => ({ ...(prev || {}), pending: group }));
@@ -122,7 +123,8 @@ export default function App() {
   useEffect(() => {
     if (status === 'ready' && !autoRan.current && initial?.people.length >= 2) {
       autoRan.current = true;
-      run();
+      track('shared_link_opened', { group_size: initial.people.length, category: initial.category });
+      run('shared_link');
     }
   }, [status, initial, run]);
 
@@ -147,6 +149,7 @@ export default function App() {
   const onSelectAlt = useCallback(i => {
     const others = results.map((_, k) => k).filter(k => k !== selected);
     setSelected(others[i]);
+    track('alternative_selected', { rank: others[i] + 1, via: 'list' });
   }, [results, selected]);
   const mapPeople = solved && results.length ? groupPeople : people;
   const mapColors = solved && results.length ? colorsForGroup : people.map((_, i) => COLORS[i]);
@@ -160,13 +163,13 @@ export default function App() {
       const shareMethod = navigator.share ? 'native' : 'clipboard';
       if (navigator.share) await navigator.share({ title: 'Meetup spot', text });
       else { await navigator.clipboard.writeText(text); setNotice('Copied the plan and link. Paste it in your group chat.'); }
-      if (isPostHogEnabled) posthog.capture('meetup_shared', { share_method: shareMethod });
+      track('meetup_shared', { share_method: shareMethod, rank: selected + 1 });
       posthogLogger.info('meetup plan shared', { share_method: shareMethod });
     } catch { /* share sheet dismissed */ }
   };
 
   const trackExternalResource = destination => {
-    if (isPostHogEnabled) posthog.capture('external_resource_opened', { destination });
+    track('external_resource_opened', { destination });
   };
 
   return (
@@ -244,7 +247,7 @@ export default function App() {
           </section>
 
           <div className="action">
-            <button type="button" className="primary" disabled={!canSolve} onClick={() => run(true)}>
+            <button type="button" className="primary" disabled={!canSolve} onClick={() => run('button')}>
               {busy ? 'Finding a spot…' : 'Find a meetup spot'}
             </button>
             {status === 'loading' && <p className="hint">Loading commute routes…</p>}
@@ -265,12 +268,12 @@ export default function App() {
             result={current}
             results={results}
             selected={selected}
-            onSelect={setSelected}
+            onSelect={i => { if (i !== selected) track('alternative_selected', { rank: i + 1, via: 'tabs' }); setSelected(i); }}
             people={groupPeople}
             colors={colorsForGroup}
             onShare={share}
             onDirectionsOpen={() => {
-              if (isPostHogEnabled) posthog.capture('directions_opened', { direction_mode: 'transit' });
+              track('directions_opened', { direction_mode: 'transit', rank: selected + 1 });
             }}
           />
         )}
@@ -281,7 +284,7 @@ export default function App() {
             <p>Halfway checks every landmark near your group and scores each one by how long and how much each person's commute would be. "Fairest" favours the spot where the longest trip is shortest and trips are closest in length.</p>
             <p>Routes and malls come from OpenStreetMap, where volunteers map the jeepney, bus, EDSA Carousel, LRT and MRT lines of Metro Manila and nearby provinces{meta?.osmBase ? `. This copy was updated ${new Date(meta.osmBase).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}` : ''}{meta?.routes ? ` and has ${meta.routes} routes` : ''}. Jeepneys and buses stop where you flag them, so times are estimates. Fares as of {new Date(FARES_AS_OF).toLocaleDateString('en-PH', { month: 'long', day: 'numeric', year: 'numeric' })}, including the 50% MRT-3 and LRT-2 discount. Tricycle, UV Express and P2P fares vary and aren't counted.</p>
             <p>Missing or wrong route? Fix it on <a href="https://www.openstreetmap.org/" target="_blank" rel="noreferrer" onClick={() => trackExternalResource('openstreetmap')}>OpenStreetMap</a> and Halfway picks it up within a week. Code: <a href="https://github.com/JayroldSoriano/halfway-ph" target="_blank" rel="noreferrer" onClick={() => trackExternalResource('github')}>github.com/JayroldSoriano/halfway-ph</a>.</p>
-            <p>Your locations stay in your browser and in the link you share. Nothing is stored on a server. Map and route data © OpenStreetMap contributors (ODbL), tiles by OpenFreeMap, place search by Photon.</p>
+            <p>Your locations stay in your browser and in the link you share. Halfway counts anonymous usage (searches, shares, which result you pick) to improve the app, never names, addresses or places you type. Map and route data © OpenStreetMap contributors (ODbL), tiles by OpenFreeMap, place search by Photon.</p>
           </details>
         </footer>
       </aside>
@@ -374,10 +377,13 @@ function PlaceField({ person, venues, onChoose }) {
       try {
         const remote = await searchPlaces(s, ctrl.current.signal);
         const seen = new Set(local.map(x => x.label.toLowerCase()));
-        setItems([...local, ...remote.filter(x => !seen.has(x.label.toLowerCase()))].slice(0, 8));
+        const merged = [...local, ...remote.filter(x => !seen.has(x.label.toLowerCase()))].slice(0, 8);
+        setItems(merged);
         setState('done');
+        // Query text is never sent; it can be someone's home address.
+        if (!merged.length) track('place_search_failed', { reason: 'no_results', query_length: s.length });
       } catch (e) {
-        if (e.name !== 'AbortError') setState('failed');
+        if (e.name !== 'AbortError') { setState('failed'); track('place_search_failed', { reason: 'error' }); }
       }
     }, 280);
     return () => clearTimeout(t);
