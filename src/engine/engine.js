@@ -35,7 +35,7 @@ export function cleanRouteName(s) {
 }
 
 export class Engine {
-  constructor(net, venues) {
+  constructor(net, venues, parking = null) {
     this.routes = net.routes;
     this.patterns = net.patterns;
     const n = net.stops.lat.length;
@@ -107,6 +107,13 @@ export class Engine {
     const curated = osmMalls ? venues.filter(v => v.cat !== 'mall') : venues;
     this.venues = [...(osmMalls || []), ...curated, ...stations];
     for (const v of this.venues) v.egress = this.grid.near(v.lat, v.lon, EGRESS_M);
+    // Parking for drivers: [code, lat, lon], code 1 = on-site, 2 = nearby. Big malls without OSM data are "likely".
+    const pk = parking?.venues || {};
+    for (const v of this.venues) {
+      const hit = pk[v.id];
+      if (hit) v.pk = { kind: hit[0] === 1 ? 'onsite' : 'nearby', lat: hit[1] / 1e5, lon: hit[2] / 1e5 };
+      else if (v.cat === 'mall' && v.q >= 2) v.pk = { kind: 'likely', lat: v.lat, lon: v.lon };
+    }
   }
 
   lineStations(mode) {
@@ -283,36 +290,78 @@ export const PRIORITIES = {
  * @param {{lat:number, lon:number, discounted?:boolean, name:string}[]} people
  * @param {{priority?:string, category?:string, rush?:boolean}} opts
  */
+// Driving, estimated without any API: road distance is about 1.35x the straight line,
+// at an average speed for the time of day. The app replaces this with a live route for the top spots.
+export const DRIVE = { detour: 1.35, startSec: 120, parkSec: 300, defaultKmpl: 10, defaultFuel: 65 };
+export function driveSpeed(when) {
+  // when: { day: 0-6 (Sun=0), hour: 0-23 } in Manila time, or null for "now" handled by the caller
+  if (!when) return 22;
+  const { day, hour } = when;
+  const weekday = day >= 1 && day <= 5;
+  if (weekday && ((hour >= 7 && hour < 10) || (hour >= 17 && hour < 20))) return 14;
+  if (hour >= 22 || hour < 6) return 34;
+  return 22;
+}
+
+export function driveTrip(p, v, opts = {}) {
+  const park = v.pk || null;
+  const to = park ? park : v;
+  const km = (dist(p.lat, p.lon, to.lat, to.lon) / 1000) * DRIVE.detour;
+  const kmh = opts.rush ? Math.min(14, driveSpeed(opts.when)) : driveSpeed(opts.when);
+  const driveSec = (km / kmh) * 3600 + DRIVE.startSec;
+  const walkM = park && park.kind !== 'likely' ? dist(to.lat, to.lon, v.lat, v.lon) : 120;
+  const walkSec = walkSeconds(walkM);
+  const gas = (km / (p.kmpl || DRIVE.defaultKmpl)) * (opts.fuelPrice || DRIVE.defaultFuel);
+  return {
+    driver: true, time: driveSec + DRIVE.parkSec + walkSec, fare: gas, fareUnknown: false, rides: 0, gas,
+    legs: [
+      { kind: 'drive', km, sec: driveSec, estimate: true, fromLL: [p.lat, p.lon], toLL: [to.lat, to.lon],
+        path: [[p.lon, p.lat], [to.lon, to.lat]], parking: park ? park.kind : null, gas },
+      { kind: 'park', sec: DRIVE.parkSec, parking: park ? park.kind : null },
+      { kind: 'walk', m: walkM, sec: walkSec, to: v.name, final: true },
+    ],
+  };
+}
+
 export function solve(engine, people, opts = {}) {
   const w = PRIORITIES[opts.priority || 'fair'];
   const cat = opts.category || 'mall';
-  const searches = people.map(p => engine.search(p, opts));
+  const drivers = people.some(p => p.mode === 'car');
+  const searches = people.map(p => (p.mode === 'car' ? null : engine.search(p, opts)));
 
   // Candidate prefilter: inside the group's bounding box padded by ~3 km, then the 60 with lowest max distance.
   const lats = people.map(p => p.lat), lons = people.map(p => p.lon);
   const pad = 0.03;
   const box = [Math.min(...lats) - pad, Math.max(...lats) + pad, Math.min(...lons) - pad, Math.max(...lons) + pad];
+  const parkOk = v => !drivers || !opts.needsParking || !!v.pk;
   let cands = engine.venues.filter(v =>
-    (cat === 'any' ? true : v.cat === cat) &&
+    (cat === 'any' ? true : v.cat === cat) && parkOk(v) &&
     v.lat >= box[0] && v.lat <= box[1] && v.lon >= box[2] && v.lon <= box[3]);
-  if (cands.length < 5) cands = engine.venues.filter(v => cat === 'any' || v.cat === cat);
+  if (cands.length < 5) cands = engine.venues.filter(v => (cat === 'any' || v.cat === cat) && parkOk(v));
   cands = cands
     .map(v => ({ v, d: Math.max(...people.map(p => dist(p.lat, p.lon, v.lat, v.lon))) }))
     .sort((a, b) => a.d - b.d)
     .slice(0, 60)
     .map(x => x.v);
 
-  const scored = [];
+  const rows = [];
   for (const v of cands) {
-    const trips = searches.map((s, i) => engine.reach(s, v, people[i].discounted));
+    const trips = searches.map((s, i) => (s ? engine.reach(s, v, people[i].discounted) : driveTrip(people[i], v, opts)));
     if (trips.some(t => !t)) continue;
+    rows.push({ v, trips });
+  }
+  // With a driver in the group, each person's spending counts against their own cheapest option,
+  // so a driver's gas money doesn't drown out a commuter's fare.
+  const minCost = people.map((_, i) => Math.min(...rows.map(r => r.trips[i].fare)));
+  const scored = [];
+  for (const { v, trips } of rows) {
     const T = trips.map(t => t.time / 60);
-    const F = trips.map(t => t.fare);
+    const F = drivers ? trips.map((t, i) => (t.fare / Math.max(minCost[i], 20)) * 25) : trips.map(t => t.fare);
     const X = trips.map(t => Math.max(0, t.rides - 1));
     const tMax = Math.max(...T), tMin = Math.min(...T);
     const score = w.max * tMax + w.gap * (tMax - tMin) + w.sum * T.reduce((a, b) => a + b, 0)
       + w.fare * F.reduce((a, b) => a + b, 0) + w.ride * X.reduce((a, b) => a + b, 0) - w.venue * v.q;
-    scored.push({ venue: strip(v), trips, score, tMax, gap: tMax - tMin, fareTotal: F.reduce((a, b) => a + b, 0) });
+    scored.push({ venue: strip(v), trips, score, tMax, gap: tMax - tMin, fareTotal: trips.reduce((a, t) => a + t.fare, 0) });
   }
   scored.sort((a, b) => a.score - b.score);
 
@@ -322,7 +371,7 @@ export function solve(engine, people, opts = {}) {
     if (chosen.every(c => dist(c.venue.lat, c.venue.lon, s.venue.lat, s.venue.lon) >= 1200)) chosen.push(s);
     if (chosen.length >= 5) break;
   }
-  return { results: chosen, considered: scored.length, trike: searches.map(s => s.trike) };
+  return { results: chosen, considered: scored.length, trike: searches.map(s => (s ? s.trike : false)) };
 }
 
 function strip(v) {

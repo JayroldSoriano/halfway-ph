@@ -6,6 +6,7 @@ import { FARES_AS_OF } from './engine/fares.js';
 import { track } from './posthog.js';
 import { posthogLogger } from './posthog-logger.js';
 import { trafficAvailable, liveResult } from './lib/traffic.js';
+import { liveDriving, betterSpot, codingClash, departAt, manila } from './lib/drive.js';
 
 const COLORS = ['#C8352B', '#1F5FBF', '#1E7B4F', '#C46A12', '#9C2F7A', '#0E7C86'];
 const MAX_PEOPLE = 6;
@@ -27,13 +28,26 @@ const PRIORITIES = [
 ];
 
 let seq = 0;
-const newPerson = name => ({ id: 'p' + seq++, name, label: '', lat: null, lon: null, discounted: false });
+const newPerson = name => ({ id: 'p' + seq++, name, label: '', lat: null, lon: null, discounted: false, mode: 'transit', plate: '', kmpl: 10, avoidTolls: false });
 
 // Hail points are named "Along <road>"; unnamed stops "near <stop>". Phrase them naturally.
 const atStop = n => (/^along /i.test(n) ? `along ${n.slice(6)}` : /^near /i.test(n) || n === 'an unmarked stop' ? n : `at ${n}`);
 const toStop = n => (/^along /i.test(n) ? `the stop along ${n.slice(6)}` : /^near /i.test(n) ? `the stop ${n}` : n);
 
 const mins = s => Math.max(1, Math.round(s / 60));
+// "For later" is a datetime-local value read as Manila time.
+const pad = n => String(n).padStart(2, '0');
+function defaultLater(aheadMin = 60) {
+  const d = new Date(Date.now() + aheadMin * 60000 + 8 * 3600000); // shift to Manila, then read as UTC
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(Math.floor(d.getUTCMinutes() / 15) * 15)}`;
+}
+const formatLater = v => departAt(v).toLocaleString('en-PH', { timeZone: 'Asia/Manila', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+const PARK_TO = { onsite: v => `${v.name} parking`, nearby: () => 'a parking lot nearby', likely: v => `${v.name}` };
+const PARK_STEP = {
+  onsite: 'Park on site.',
+  nearby: 'Park at the lot nearby.',
+  likely: 'Park in the mall. Its parking isn\'t mapped yet, so check on arrival.',
+};
 const metres = m => (m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${(m / 1000).toFixed(1)} km`);
 
 export default function App() {
@@ -43,6 +57,11 @@ export default function App() {
   const [category, setCategory] = useState(initial?.category || 'mall');
   const [priority, setPriority] = useState(initial?.priority || 'fair');
   const [rush, setRush] = useState(initial?.rush || false);
+  const [later, setLater] = useState(initial?.later || '');
+  const [needsParking, setNeedsParking] = useState(initial?.needsParking ?? true);
+  const [fuelPrice, setFuelPrice] = useState(initial?.fuelPrice || 65);
+  const [better, setBetter] = useState(-1);
+  const [rerun, setRerun] = useState(null);
   const [status, setStatus] = useState('loading');
   const [venues, setVenues] = useState([]);
   const [meta, setMeta] = useState(null);
@@ -75,7 +94,8 @@ export default function App() {
       }
       else if (msg.type === 'error') { setStatus(s => (s === 'loading' ? 'error' : s)); setBusy(false); setNotice(msg.message); captureSearch.current = null; }
       else if (msg.type === 'result' && msg.id === reqId.current) {
-        setSolved(prev => ({ res: msg.res, people: prev?.pending || [] }));
+        setSolved(prev => ({ res: msg.res, people: prev?.pending || [], opts: prev?.pendingOpts }));
+        setBetter(-1);
         setSelected(0);
         setBusy(false);
         const search = captureSearch.current;
@@ -88,6 +108,8 @@ export default function App() {
             group_size: search.groupSize,
             result_count: msg.res.results.length,
             top_venue: msg.res.results[0]?.venue.name,
+            drivers: search.drivers,
+            for_later: search.later,
             considered_venues_count: msg.res.considered,
             calculation_duration_ms: Math.round(msg.ms),
           });
@@ -110,18 +132,33 @@ export default function App() {
   const run = useCallback((source = null) => {
     const group = people.filter(p => p.lat != null);
     if (group.length < 2 || !worker.current) return;
-    captureSearch.current = source ? { source, category, priority, rush, groupSize: group.length } : null;
+    const drivers = group.filter(p => p.mode === 'car').length;
+    captureSearch.current = source ? { source, category, priority, rush, groupSize: group.length, drivers, later: !!later } : null;
     setBusy(true);
     setNotice('');
-    setSolved(prev => ({ ...(prev || {}), pending: group }));
+    const fuel = Number(fuelPrice) >= 20 ? Number(fuelPrice) : 65;
+    const opts = { category, priority, rush, later, needsParking, fuelPrice: fuel, when: manila(departAt(later)) };
+    setSolved(prev => ({ ...(prev || {}), pending: group, pendingOpts: opts }));
     const id = ++reqId.current;
     worker.current.postMessage({
       id,
-      people: group.map(p => ({ name: p.name, lat: p.lat, lon: p.lon, discounted: p.discounted })),
-      opts: { category, priority, rush },
+      people: group.map(p => ({ name: p.name, lat: p.lat, lon: p.lon, discounted: p.discounted, mode: p.mode, kmpl: Number(p.kmpl) || 10, avoidTolls: p.avoidTolls })),
+      opts,
     });
-    history.replaceState(null, '', writeHash({ people: group, category, priority, rush }));
-  }, [people, category, priority, rush]);
+    history.replaceState(null, '', writeHash({ people: group, category, priority, rush, later, needsParking, fuelPrice: fuel }));
+  }, [people, category, priority, rush, later, needsParking, fuelPrice]);
+
+  // Picking a later time in weekday rush hours turns on "Rush hour".
+  useEffect(() => {
+    if (!later) return;
+    const { day, hour } = manila(departAt(later));
+    if (day >= 1 && day <= 5 && ((hour >= 7 && hour < 10) || (hour >= 17 && hour < 20))) setRush(true);
+  }, [later]);
+
+  // Re-run once state has settled after "Switch to commute".
+  useEffect(() => {
+    if (rerun) { setRerun(null); run(rerun); }
+  }, [rerun, run]);
 
   // A shared link opens straight to results.
   useEffect(() => {
@@ -151,6 +188,52 @@ export default function App() {
     [groupPeople, people]);
   const alternatives = useMemo(() => results.filter((_, i) => i !== selected), [results, selected]);
 
+  // Live driving routes for drivers in every result, then check whether the ranking should change.
+  const driveRun = useRef(0);
+  useEffect(() => {
+    const res = solved?.res;
+    if (!traffic || !res || res.drivingLive || !res.results.some(r => r.trips.some(t => t.driver))) return;
+    const id = ++driveRun.current;
+    liveDriving(res.results, solved.people, { later: solved.opts?.later, fuelPrice: solved.opts?.fuelPrice || 65 }).then(updated => {
+      if (id !== driveRun.current || !updated) return;
+      setSolved(prev => (prev?.res === res ? { ...prev, res: { ...res, results: updated, drivingLive: true } } : prev));
+      const b = betterSpot(updated, solved.opts?.priority || 'fair');
+      setBetter(b);
+      if (b > 0) track('fairer_spot_shown', { rank: b + 1 });
+    });
+  }, [solved, traffic]);
+  const takeBetter = useCallback(() => {
+    if (better < 1) return;
+    setSolved(prev => {
+      const list = [...prev.res.results];
+      const [b] = list.splice(better, 1);
+      return { ...prev, res: { ...prev.res, results: [b, ...list] } };
+    });
+    track('fairer_spot_selected', { rank: better + 1 });
+    setBetter(-1);
+    setSelected(0);
+  }, [better]);
+
+  // Number coding: drivers whose plate is coded during their drive to the shown spot.
+  const coding = useMemo(() => {
+    if (!current) return [];
+    const depart = departAt(solved?.opts?.later);
+    return current.trips.flatMap((t, i) => {
+      const c = t.driver ? codingClash(groupPeople[i]?.plate, depart, t.legs[0].sec, current.venue) : null;
+      return c ? [{ i, ...c }] : [];
+    });
+  }, [current, groupPeople, solved]);
+  const codingSeen = useRef('');
+  useEffect(() => {
+    const key = coding.map(c => c.i).join(',') + '|' + (current?.venue.id || '');
+    if (coding.length && key !== codingSeen.current) { codingSeen.current = key; track('coding_warning_shown', { drivers: coding.length }); }
+  }, [coding, current]);
+  const switchToCommute = useCallback(personId => {
+    setPeople(ps => ps.map(p => (p.id === personId ? { ...p, mode: 'transit' } : p)));
+    track('mode_switched', { mode: 'transit', via: 'coding_warning' });
+    setRerun('coding_switch');
+  }, []);
+
   // live traffic for the shown result
   const [live, setLive] = useState(null);
   const [checking, setChecking] = useState(false);
@@ -159,13 +242,13 @@ export default function App() {
     if (!traffic || !current) { setLive(null); return; }
     const run = ++liveRun.current;
     setChecking(true);
-    liveResult(current, { fresh }).then(l => {
+    liveResult(current, { fresh, predicted: !!solved?.opts?.later }).then(l => {
       if (run !== liveRun.current) return;
       setLive(l.checked ? l : null);
       setChecking(false);
       if (l.checked) track('live_eta_shown', { max_delay_min: Math.round(Math.max(...l.trips.map(t => t.extra)) / 60), legs_checked: l.checked, rank: selected + 1, refresh: fresh, demo: l.demo });
     }).catch(() => { if (run === liveRun.current) { setLive(null); setChecking(false); } });
-  }, [current, traffic, selected]);
+  }, [current, traffic, selected, solved?.opts?.later]);
   useEffect(() => { setLive(null); checkLive(false); }, [checkLive]);
   const onSelectAlt = useCallback(i => {
     const others = results.map((_, k) => k).filter(k => k !== selected);
@@ -178,7 +261,7 @@ export default function App() {
   const share = async () => {
     if (!current) return;
     const link = window.location.origin + window.location.pathname +
-      writeHash({ people: groupPeople, category, priority, rush });
+      writeHash({ people: groupPeople, category, priority, rush, later, needsParking, fuelPrice: solved?.opts?.fuelPrice });
     const text = shareText(current, groupPeople, link);
     try {
       const shareMethod = navigator.share ? 'native' : 'clipboard';
@@ -209,12 +292,13 @@ export default function App() {
                 <li key={p.id} style={{ '--c': colorsForGroup[i] }}>
                   <span className="swatch" aria-hidden="true" />
                   <span className="sp-name">{p.name}</span>
-                  <span className="sp-from">{p.label || 'Pinned location'}</span>
+                  <span className="sp-from">{p.label || 'Pinned location'}{p.mode === 'car' ? ' (driving)' : ''}</span>
                 </li>
               ))}
             </ul>
             <p className="summary-opts">
               {CATEGORIES.find(c => c[0] === category)[1]}, {PRIORITIES.find(x => x[0] === priority)[1].toLowerCase()}{rush ? ', rush hour' : ''}
+              {later ? `, leaving ${formatLater(later)}` : ''}{groupPeople.some(p => p.mode === 'car') && needsParking ? ', with parking' : ''}
             </p>
             <button type="button" className="secondary" onClick={() => setEditing(true)}>Change people or options</button>
           </section>
@@ -268,6 +352,33 @@ export default function App() {
             </label>
           </section>
 
+          <section className="block" aria-labelledby="when">
+            <h2 id="when" className="block-title">When</h2>
+            <div className="segmented" role="radiogroup" aria-label="When">
+              <button type="button" role="radio" aria-checked={!later} className={!later ? 'on' : ''} onClick={() => setLater('')}>Leave now</button>
+              <button type="button" role="radio" aria-checked={!!later} className={later ? 'on' : ''} onClick={() => setLater(l => l || defaultLater())}>For later</button>
+            </div>
+            {later && (
+              <label className="field">
+                <span>Leaving at</span>
+                <input type="datetime-local" value={later} min={defaultLater(0)} onChange={e => setLater(e.target.value)} />
+              </label>
+            )}
+            {people.some(p => p.mode === 'car') && (
+              <>
+                <label className="check">
+                  <input type="checkbox" checked={needsParking} onChange={e => { setNeedsParking(e.target.checked); track('parking_filter_toggled', { on: e.target.checked }); }} />
+                  Needs parking (only spots with parking for drivers)
+                </label>
+                <label className="field inline">
+                  <span>Gas price</span>
+                  <span className="unit-input">₱<input type="number" inputMode="decimal" min="30" max="150" step="0.5" value={fuelPrice}
+                    onChange={e => setFuelPrice(e.target.value)} aria-label="Gas price in pesos per litre" />per litre</span>
+                </label>
+              </>
+            )}
+          </section>
+
           <div className="action">
             <button type="button" className="primary" disabled={!canSolve} onClick={() => run('button')}>
               {busy ? 'Finding a spot…' : 'Find a meetup spot'}
@@ -297,9 +408,14 @@ export default function App() {
             live={live}
             checking={checking}
             onRefresh={() => checkLive(true)}
+            later={solved?.opts?.later}
+            coding={coding}
+            onSwitchToCommute={i => switchToCommute(groupPeople[i].id)}
+            better={better > 0 ? results[better] : null}
+            onTakeBetter={takeBetter}
             onShare={share}
-            onDirectionsOpen={() => {
-              track('directions_opened', { direction_mode: 'transit', rank: selected + 1, venue: current?.venue.name }, { leaving: true });
+            onDirectionsOpen={mode => {
+              track('directions_opened', { direction_mode: mode, rank: selected + 1, venue: current?.venue.name }, { leaving: true });
             }}
           />
         )}
@@ -364,6 +480,32 @@ function PersonRow({ person, color, venues, canRemove, picking, onChange, onRemo
         {canRemove && <button type="button" className="icon-btn" aria-label={`Remove ${person.name}`} onClick={onRemove}>×</button>}
       </div>
       <PlaceField person={person} venues={venues} onChoose={pl => onChange({ lat: pl.lat, lon: pl.lon, label: pl.label })} />
+      <div className="mode-toggle" role="radiogroup" aria-label={`How ${person.name} gets there`}>
+        {[['transit', 'Commute'], ['car', 'Drive']].map(([m, label]) => (
+          <button key={m} type="button" role="radio" aria-checked={person.mode === m} className={person.mode === m ? 'on' : ''}
+            onClick={() => { if (person.mode !== m) { onChange({ mode: m }); track('mode_switched', { mode: m, via: 'toggle' }); } }}>{label}</button>
+        ))}
+      </div>
+      {person.mode === 'car' && (
+        <div className="car-opts">
+          <label className="field inline">
+            <span>Plate ends in</span>
+            <select value={person.plate} onChange={e => onChange({ plate: e.target.value })} aria-label="Last digit of plate, for number coding">
+              <option value="">Not set</option>
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map(d => <option key={d} value={String(d)}>{d}</option>)}
+            </select>
+          </label>
+          <label className="field inline">
+            <span>Mileage</span>
+            <span className="unit-input"><input type="number" inputMode="decimal" min="3" max="40" step="0.5" value={person.kmpl}
+              onChange={e => onChange({ kmpl: e.target.value })} aria-label="Fuel economy in km per litre" />km/L</span>
+          </label>
+          <label className="check small">
+            <input type="checkbox" checked={person.avoidTolls} onChange={e => onChange({ avoidTolls: e.target.checked })} />
+            Avoid tolls
+          </label>
+        </div>
+      )}
       <div className="person-tools">
         <button type="button" className="link-btn" onClick={useMyLocation} disabled={locating}>
           {locating ? 'Locating…' : 'Use my location'}
@@ -371,10 +513,12 @@ function PersonRow({ person, color, venues, canRemove, picking, onChange, onRemo
         <button type="button" className={'link-btn' + (picking ? ' active' : '')} onClick={onPickToggle}>
           {picking ? 'Tap the map…' : 'Pick on map'}
         </button>
-        <label className="check small">
-          <input type="checkbox" checked={person.discounted} onChange={e => onChange({ discounted: e.target.checked })} />
-          Student, senior or PWD
-        </label>
+        {person.mode !== 'car' && (
+          <label className="check small">
+            <input type="checkbox" checked={person.discounted} onChange={e => onChange({ discounted: e.target.checked })} />
+            Student, senior or PWD
+          </label>
+        )}
       </div>
       {err && <p className="error small">{err}</p>}
     </li>
@@ -459,7 +603,7 @@ function PlaceField({ person, venues, onChoose }) {
   );
 }
 
-function Results({ result, results, selected, onSelect, people, colors, traffic, live, checking, onRefresh, onShare, onDirectionsOpen }) {
+function Results({ result, results, selected, onSelect, people, colors, traffic, live, checking, onRefresh, later, coding, onSwitchToCommute, better, onTakeBetter, onShare, onDirectionsOpen }) {
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
   const liveTime = i => (live ? live.trips[i].time : result.trips[i].time);
@@ -482,7 +626,19 @@ function Results({ result, results, selected, onSelect, people, colors, traffic,
             ? `Trips differ by ${mins(longest - shortest)} min. The longer one is ${mins(longest)} min.`
             : `Longest trip is ${mins(longest)} min. Trips are within ${mins(longest - shortest)} min of each other.`}
         </p>
-        {traffic && (live || checking) && <LiveNote live={live} checking={checking} longest={longest} onRefresh={onRefresh} />}
+        {traffic && (live || checking) && <LiveNote live={live} checking={checking} longest={longest} onRefresh={onRefresh} later={later} />}
+        {better && (
+          <div className="better" role="status">
+            <p>A fairer spot is available now: <strong>{better.venue.name}</strong>, longest trip {mins(Math.max(...better.trips.map(t => t.time)))} min with {later ? 'predicted' : 'current'} traffic.</p>
+            <button type="button" className="secondary small" onClick={onTakeBetter}>Show it</button>
+          </div>
+        )}
+        {coding.map(c => (
+          <div key={c.i} className="coding" role="alert">
+            <p><strong>{people[c.i].name}'s plate ends in {people[c.i].plate}</strong>, which is coded on {c.day}s from {c.hours}{c.makati ? ' in Makati' : ''}. The drive falls in that window unless it's a holiday.</p>
+            <button type="button" className="secondary small" onClick={() => onSwitchToCommute(c.i)}>Switch {people[c.i].name} to commute</button>
+          </div>
+        ))}
       </div>
 
       <ul className="bars" aria-label="Travel time per person">
@@ -491,7 +647,7 @@ function Results({ result, results, selected, onSelect, people, colors, traffic,
             <span className="bar-name">{people[i].name}</span>
             <span className="bar-track"><span className="bar-fill" style={{ width: `${(t.time / scale) * 100}%` }} /></span>
             <span className="bar-num"><strong>{mins(t.time)}</strong> min{delayed(i) && <span className="bar-live"> {mins(liveTime(i))} now</span>}</span>
-            <span className="bar-fare">{t.fare === 0 && !t.fareUnknown ? 'free' : `₱${formatFare(t.fare)}${t.fareUnknown ? '+' : ''}`}</span>
+            <span className="bar-fare">{t.driver ? `₱${Math.round(t.gas)} gas` : t.fare === 0 && !t.fareUnknown ? 'free' : `₱${formatFare(t.fare)}${t.fareUnknown ? '+' : ''}`}</span>
           </li>
         ))}
       </ul>
@@ -504,7 +660,7 @@ function Results({ result, results, selected, onSelect, people, colors, traffic,
                 <span className="swatch" aria-hidden="true" />
                 <span className="trip-who">{people[i].name}</span>
                 <span className="trip-sum">
-                  {t.rides === 0 ? 'Walk' : `${t.rides} ${t.rides === 1 ? 'ride' : 'rides'}`}, {mins(t.time)} min{delayed(i) ? `, ${mins(liveTime(i))} min now` : ''}
+                  {t.driver ? 'Drive' : t.rides === 0 ? 'Walk' : `${t.rides} ${t.rides === 1 ? 'ride' : 'rides'}`}, {mins(t.time)} min{delayed(i) ? `, ${mins(liveTime(i))} min now` : ''}
                 </span>
                 <span className="chev" aria-hidden="true" />
               </button>
@@ -514,7 +670,8 @@ function Results({ result, results, selected, onSelect, people, colors, traffic,
                 <ol className="steps">
                   {t.legs.map((l, k) => <Step key={k} leg={l} venue={result.venue} live={live ? live.trips[i].legs[k] : null} anyLive={!!live} />)}
                 </ol>
-                <a className="maps-btn" href={mapsUrl(people[i], result.venue)} target="_blank" rel="noreferrer" onClick={onDirectionsOpen}>
+                <a className="maps-btn" href={t.driver ? mapsUrl(people[i], result.venue, 'driving', result.venue.pk) : mapsUrl(people[i], result.venue)}
+                  target="_blank" rel="noreferrer" onClick={() => onDirectionsOpen(t.driver ? 'driving' : 'transit')}>
                   Open in Google Maps
                 </a>
               </div>
@@ -558,7 +715,7 @@ function TrafficTag({ leg, live, anyLive }) {
   const rail = leg.mode === 'lrt1' || leg.mode === 'lrt2' || leg.mode === 'mrt3';
   if (rail) return anyLive ? <span className="traffic none">Train, no road traffic</span> : null;
   if (!live) return null;
-  const extra = Math.round(live.extra / 60);
+  const extra = Math.round((live.shown ?? live.extra) / 60);
   const lane = leg.mode === 'carousel' ? ' (own lane)' : '';
   return (
     <span className={'traffic ' + live.level}>
@@ -567,8 +724,16 @@ function TrafficTag({ leg, live, anyLive }) {
   );
 }
 
-function LiveNote({ live, checking, longest, onRefresh }) {
-  if (!live) return <p className="live-note">Checking live traffic…</p>;
+function LiveNote({ live, checking, longest, onRefresh, later }) {
+  if (!live) return <p className="live-note">Checking traffic…</p>;
+  if (live.predicted) {
+    return (
+      <p className="live-note">
+        Driving times use predicted traffic for {formatLater(later)}. Jeepney and bus times are estimates.
+        {' '}<span className="live-meta">{live.demo ? 'Simulated traffic for this preview.' : 'Traffic data © TomTom.'}</span>
+      </p>
+    );
+  }
   const worst = Math.max(...live.trips.map(t => t.time));
   const ago = Math.round((Date.now() - live.at) / 60000);
   return (
@@ -583,6 +748,26 @@ function LiveNote({ live, checking, longest, onRefresh }) {
 }
 
 function Step({ leg, venue, live, anyLive }) {
+  if (leg.kind === 'drive') {
+    const to = leg.parking ? PARK_TO[leg.parking](venue) : venue.name;
+    return (
+      <li className="step ride drive">
+        <span className="plate drive">Car</span>
+        <p>Drive {leg.km.toFixed(leg.km < 10 ? 1 : 0)} km to {to}</p>
+        <p className="step-meta">{mins(leg.sec)} min{leg.estimate ? ' (estimate for that time of day)' : ''}, about ₱{Math.round(leg.gas)} gas</p>
+        {leg.tollKm >= 0.5 && <p className="step-note">Uses about {leg.tollKm.toFixed(0)} km of toll road. Toll fees aren't included.</p>}
+        <TrafficTag leg={leg} live={live} anyLive={anyLive} />
+      </li>
+    );
+  }
+  if (leg.kind === 'park') {
+    return (
+      <li className="step walk">
+        <p>{leg.parking ? PARK_STEP[leg.parking] : 'Find parking. None is mapped near here.'}</p>
+        <p className="step-meta">About {mins(leg.sec)} min to park. Parking rate unknown.</p>
+      </li>
+    );
+  }
   if (leg.kind === 'walk') {
     return (
       <li className="step walk">

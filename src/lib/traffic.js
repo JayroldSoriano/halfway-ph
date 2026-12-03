@@ -59,6 +59,14 @@ function sampleIdx(n, km) {
 }
 
 async function liveLeg(leg, fresh) {
+  // A driver's leg already carries live traffic from its routing request (see drive.js).
+  if (leg.kind === 'drive') {
+    if (leg.estimate || leg.delay == null) return null;
+    const ratio = leg.sec > 0 ? Math.max(0, (leg.sec - leg.delay) / leg.sec) : 1;
+    const heavy = leg.segs.some(sg => sg.level === 'heavy'), moderate = leg.segs.some(sg => sg.level === 'moderate');
+    const level = heavy && leg.delay >= 300 ? 'heavy' : heavy || moderate ? 'moderate' : 'light';
+    return { extra: 0, shown: leg.delay, ratio, level, segs: leg.segs };
+  }
   if (leg.kind !== 'ride' || !ROAD.has(leg.mode) || !leg.path || leg.path.length < 2 || leg.km < 0.3) return null;
   const idx = sampleIdx(leg.path.length, leg.km);
   const read = await Promise.all(idx.map(i => flowAt(leg.path[i][0], leg.path[i][1], fresh)));
@@ -92,17 +100,18 @@ async function liveLeg(leg, fresh) {
 }
 
 /** Live check for every trip in a result: { trips: [{ legs: [live|null], extra, time }], checked, at, demo }. */
-export async function liveResult(result, { fresh = false } = {}) {
+export async function liveResult(result, { fresh = false, predicted = false } = {}) {
+  // For a later trip, today's traffic on jeepney and bus roads says nothing; only drivers' predicted routes count.
   const trips = await Promise.all(result.trips.map(async t => {
-    const legs = await Promise.all(t.legs.map(l => liveLeg(l, fresh)));
+    const legs = await Promise.all(t.legs.map(l => (predicted && l.kind !== 'drive' ? null : liveLeg(l, fresh))));
     const extra = legs.reduce((a, l) => a + (l ? l.extra : 0), 0);
     return { legs, extra, time: t.time + extra };
   }));
   const checked = trips.reduce((a, t) => a + t.legs.filter(Boolean).length, 0);
-  return { trips, checked, at: Date.now(), demo: DEMO };
+  return { trips, checked, at: Date.now(), demo: DEMO, predicted };
 }
 
 /** Distance of a trip in km: rides plus walks. */
-export const tripKm = t => t.legs.reduce((a, l) => a + (l.kind === 'ride' ? l.km : (l.m || 0) / 1000), 0);
+export const tripKm = t => t.legs.reduce((a, l) => a + (l.kind === 'ride' || l.kind === 'drive' ? l.km : (l.m || 0) / 1000), 0);
 
 export const TRAFFIC_TILES = () => [`${location.origin}/api/traffic?kind=tile&z={z}&x={x}&y={y}`];

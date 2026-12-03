@@ -58,7 +58,7 @@ const minsOf = s => Math.max(1, Math.round(s / 60));
 // so the cards of different people spread out instead of piling up at the meetup spot.
 function cardPoint(trip, origin, venue) {
   const pts = [[origin.lon, origin.lat]];
-  trip.legs.forEach(l => { if (l.kind === 'ride' && l.path) pts.push(...l.path); });
+  trip.legs.forEach(l => { if ((l.kind === 'ride' || l.kind === 'drive') && l.path) pts.push(...l.path); });
   pts.push([venue.lon, venue.lat]);
   const d = (a, b) => Math.hypot((a[0] - b[0]) * Math.cos((a[1] * Math.PI) / 180), a[1] - b[1]);
   let total = 0;
@@ -80,7 +80,10 @@ function tripLines(trip, origin, venue, color) {
   const feats = [];
   let cur = [origin.lon, origin.lat];
   for (const leg of trip.legs) {
-    if (leg.kind === 'ride') {
+    if (leg.kind === 'drive') {
+      feats.push({ type: 'Feature', properties: { color, kind: leg.estimate ? 'estimate' : 'ride' }, geometry: { type: 'LineString', coordinates: leg.path } });
+      cur = leg.path[leg.path.length - 1];
+    } else if (leg.kind === 'ride') {
       const start = [leg.fromLL[1], leg.fromLL[0]];
       if (cur[0] !== start[0] || cur[1] !== start[1]) {
         feats.push({ type: 'Feature', properties: { color, kind: 'walk' }, geometry: { type: 'LineString', coordinates: [cur, start] } });
@@ -129,6 +132,9 @@ export default function MapView({ people, colors, result, alternatives, onSelect
       m.addSource('jams', { type: 'geojson', data: EMPTY });
       m.addLayer({ id: 'route-jams', type: 'line', source: 'jams',
         layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5 } });
+      // A driver's route before the live route arrives: a straight dashed guide, not a road.
+      m.addLayer({ id: 'route-estimate', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'estimate'],
+        layout: { 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 4, 'line-dasharray': [2, 1.5] } });
       m.addLayer({ id: 'route-walk', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'walk'],
         layout: { 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 2.5, 'line-dasharray': [0.5, 2] } });
       m.fire('halfway:ready');
@@ -239,13 +245,13 @@ export default function MapView({ people, colors, result, alternatives, onSelect
       el.appendChild(top);
       if (lt) {
         const worst = lt.legs.reduce((a, l) => (l && ['light', 'moderate', 'heavy', 'closed'].indexOf(l.level) > ['light', 'moderate', 'heavy', 'closed'].indexOf(a) ? l.level : a), 'light');
-        const delay = Math.round(lt.extra / 60);
+        const delay = Math.round(lt.legs.reduce((a, l) => a + (l ? l.shown ?? l.extra : 0), 0) / 60);
         const road = lt.legs.some(Boolean);
         const row = document.createElement('div');
         row.className = 'tc-traffic ' + (!road ? 'none' : delay < 1 ? 'light' : worst === 'closed' ? 'heavy' : worst);
         row.innerHTML = CAR;
         const txt = document.createElement('span');
-        txt.textContent = !road ? 'Train, no traffic' : delay < 1 ? 'No delay' : `+${delay} min`;
+        txt.textContent = !road ? (t.driver ? 'Estimated' : 'Train, no traffic') : delay < 1 ? 'No delay' : `+${delay} min`;
         row.appendChild(txt);
         el.appendChild(row);
       }

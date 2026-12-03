@@ -344,3 +344,29 @@ p { margin: 0; }
   .tc-traffic { font-size: 12px; margin-top: 1px; }
   .tc-traffic svg { width: 13px; height: 13px; }
 }
+
+/* ---- Car mode ---- */
+.mode-toggle { display: inline-grid; grid-template-columns: 1fr 1fr; margin-top: 8px; border: 1.5px solid var(--ink); border-radius: 6px; overflow: hidden; }
+.mode-toggle button { height: 30px; padding: 0 14px; border: 0; background: var(--white); font: 600 13px var(--font); color: var(--ink); }
+.mode-toggle button + button { border-left: 1.5px solid var(--ink); }
+.mode-toggle button.on { background: var(--ink); color: var(--white); }
+.car-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 8px; padding: 8px 10px; background: var(--white); border: 1px solid var(--rule); border-radius: 6px; }
+.field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; font-size: 13.5px; color: var(--muted); }
+.field.inline { flex-direction: row; align-items: center; gap: 8px; margin-top: 0; }
+.car-opts .field.inline, .block .field.inline { font-size: 13.5px; }
+.block .field.inline { margin-top: 10px; }
+.field input[type='datetime-local'], .field select, .unit-input input {
+  height: 32px; padding: 0 8px; border: 1.5px solid var(--rule); border-radius: 5px; background: var(--white);
+  font: 500 14px var(--font); color: var(--ink);
+}
+.field input[type='datetime-local'] { max-width: 240px; }
+.unit-input { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); }
+.unit-input input { width: 64px; }
+.field input:focus-visible, .field select:focus-visible, .mode-toggle button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+#when ~ .segmented { grid-template-columns: 1fr 1fr; }
+.plate.drive { padding: 3px 9px; border-radius: 3px; background: var(--ink); color: var(--white); font-size: 15px; }
+.step-note { font-size: 13px; color: var(--muted); margin-top: 3px; }
+.coding, .better { margin-top: 8px; padding: 9px 10px; border-radius: 4px; font-size: 14px; line-height: 1.45; display: grid; gap: 8px; justify-items: start; }
+.coding { background: #fdf1dc; border: 1px solid #e8c07a; border-left: 3px solid #b8740a; }
+.better { background: #e8f0fb; border: 1px solid #b6c9e8; border-left: 3px solid var(--mrt3); }
+.secondary.small { height: 32px; padding: 0 12px; font-size: 13.5px; }
