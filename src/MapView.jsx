@@ -96,7 +96,13 @@ function tripLines(trip, origin, venue, color) {
   return feats;
 }
 
-export default function MapView({ people, colors, result, alternatives, onSelectAlt, picking, onPick, traffic, live }) {
+// Some older phones and in-app browsers have no WebGL2, which MapLibre needs.
+function webgl2() {
+  try { return !!document.createElement('canvas').getContext('webgl2'); } catch { return false; }
+}
+
+export default function MapView({ people, colors, result, alternatives, onSelectAlt, picking, onPick, traffic, live, onUnavailable }) {
+  const [noMap, setNoMap] = useState(false);
   const cards = useRef([]);
   const [trafficOn, setTrafficOn] = useState(false);
   const trafficCtrl = useRef(null);
@@ -108,13 +114,21 @@ export default function MapView({ people, colors, result, alternatives, onSelect
   pickRef.current = onPick;
 
   useEffect(() => {
-    const m = new maplibregl.Map({
-      container: box.current,
-      style: STYLE,
-      center: [121.02, 14.58],
-      zoom: 10.6,
-      attributionControl: { compact: true },
-    });
+    let m;
+    try {
+      if (!webgl2()) throw new Error('no WebGL2');
+      m = new maplibregl.Map({
+        container: box.current,
+        style: STYLE,
+        center: [121.02, 14.58],
+        zoom: 10.6,
+        attributionControl: { compact: true },
+      });
+    } catch (err) {
+      setNoMap(true);
+      onUnavailable?.(err.message);
+      return undefined;
+    }
     map.current = m;
     let fellBack = false;
     m.on('error', () => {
@@ -288,5 +302,12 @@ export default function MapView({ people, colors, result, alternatives, onSelect
     return () => m.off('halfway:ready', apply);
   }, [traffic, trafficOn]);
 
+  if (noMap) {
+    return (
+      <div className="map no-map" role="note">
+        <p>This browser can't show the map. Results and directions still work. For the map, open Halfway in Chrome or Safari.</p>
+      </div>
+    );
+  }
   return <div className="map" ref={box} role="region" aria-label="Map" />;
 }

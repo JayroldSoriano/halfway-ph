@@ -203,7 +203,7 @@ export class Engine {
       rounds.push({ arr, par });
       marked = afterFoot;
     }
-    return { rounds, origin, trike };
+    return { rounds, origin, trike, noAccess: access.length === 0 };
   }
 
   /** Best way to reach a venue from a search result. */
@@ -308,7 +308,10 @@ export function driveTrip(p, v, opts = {}) {
   const to = park ? park : v;
   const km = (dist(p.lat, p.lon, to.lat, to.lon) / 1000) * DRIVE.detour;
   const kmh = opts.rush ? Math.min(14, driveSpeed(opts.when)) : driveSpeed(opts.when);
-  const driveSec = (km / kmh) * 3600 + DRIVE.startSec;
+  // The first ~12 km are city streets; anything longer usually uses an expressway (NLEX, SLEX, CAVITEX, Skyway).
+  const city = Math.min(km, 12), far = km - city;
+  const hwy = opts.rush || kmh <= 14 ? 40 : 60;
+  const driveSec = (city / kmh + far / hwy) * 3600 + DRIVE.startSec;
   const walkM = park && park.kind !== 'likely' ? dist(to.lat, to.lon, v.lat, v.lon) : 120;
   const walkSec = walkSeconds(walkM);
   const gas = (km / (p.kmpl || DRIVE.defaultKmpl)) * (opts.fuelPrice || DRIVE.defaultFuel);
@@ -345,8 +348,10 @@ export function solve(engine, people, opts = {}) {
     .map(x => x.v);
 
   const rows = [];
+  const reachable = people.map(() => 0);
   for (const v of cands) {
     const trips = searches.map((s, i) => (s ? engine.reach(s, v, people[i].discounted) : driveTrip(people[i], v, opts)));
+    trips.forEach((t, i) => { if (t) reachable[i]++; });
     if (trips.some(t => !t)) continue;
     rows.push({ v, trips });
   }
@@ -371,7 +376,10 @@ export function solve(engine, people, opts = {}) {
     if (chosen.every(c => dist(c.venue.lat, c.venue.lon, s.venue.lat, s.venue.lon) >= 1200)) chosen.push(s);
     if (chosen.length >= 5) break;
   }
-  return { results: chosen, considered: scored.length, trike: searches.map(s => (s ? s.trike : false)) };
+  // When nothing works, say who is out of reach, so the app can name them instead of a generic message.
+  const stuck = chosen.length ? [] : people.map((_, i) => i).filter(i => reachable[i] === 0)
+    .map(i => ({ i, why: searches[i]?.noAccess ? 'no_transit' : 'no_route' }));
+  return { results: chosen, considered: scored.length, trike: searches.map(s => (s ? s.trike : false)), stuck };
 }
 
 function strip(v) {

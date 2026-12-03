@@ -62,6 +62,7 @@ export default function App() {
   const [fuelPrice, setFuelPrice] = useState(initial?.fuelPrice || 65);
   const [better, setBetter] = useState(-1);
   const [rerun, setRerun] = useState(null);
+  const [mapOk, setMapOk] = useState(true);
   const [status, setStatus] = useState('loading');
   const [venues, setVenues] = useState([]);
   const [meta, setMeta] = useState(null);
@@ -108,6 +109,10 @@ export default function App() {
             group_size: search.groupSize,
             result_count: msg.res.results.length,
             top_venue: msg.res.results[0]?.venue.name,
+            ...(msg.res.results.length ? {} : {
+              no_result_reason: msg.res.stuck?.length ? msg.res.stuck.map(x => x.why).join(',') : 'no_common_spot',
+              people_out_of_reach: msg.res.stuck?.length || 0,
+            }),
             drivers: search.drivers,
             for_later: search.later,
             considered_venues_count: msg.res.considered,
@@ -228,6 +233,13 @@ export default function App() {
     const key = coding.map(c => c.i).join(',') + '|' + (current?.venue.id || '');
     if (coding.length && key !== codingSeen.current) { codingSeen.current = key; track('coding_warning_shown', { drivers: coding.length }); }
   }, [coding, current]);
+  const focusPerson = useCallback(personId => {
+    setEditing(true);
+    requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-person="${personId}"] .place input`);
+      if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.focus({ preventScroll: true }); }
+    });
+  }, []);
   const switchToCommute = useCallback(personId => {
     setPeople(ps => ps.map(p => (p.id === personId ? { ...p, mode: 'transit' } : p)));
     track('mode_switched', { mode: 'transit', via: 'coding_warning' });
@@ -315,6 +327,7 @@ export default function App() {
                   venues={venues}
                   canRemove={people.length > 2}
                   picking={picking === p.id}
+                  canPick={mapOk}
                   onChange={patch => update(p.id, patch)}
                   onRemove={() => setPeople(ps => ps.filter(x => x.id !== p.id))}
                   onPickToggle={() => {
@@ -393,7 +406,14 @@ export default function App() {
         {notice && <p className="notice" role="status">{notice}</p>}
 
         {solved?.res && !busy && results.length === 0 && (
-          <p className="error">No {category === 'any' ? 'place' : CATEGORIES.find(c => c[0] === category)[1].toLowerCase()} works for everyone by commute. Try "Anywhere", or check that each starting point is within Metro Manila or the nearby towns of Cavite, Laguna, Rizal and Bulacan.</p>
+          <NoResult res={solved.res} people={solved.people} category={category}
+            onEditPerson={i => focusPerson(solved.people[i].id)}
+            onDrive={i => {
+              const id = solved.people[i].id;
+              setPeople(ps => ps.map(p => (p.id === id ? { ...p, mode: 'car' } : p)));
+              track('mode_switched', { mode: 'car', via: 'no_result' });
+              setRerun('no_result_drive');
+            }} />
         )}
 
         {current && (
@@ -432,7 +452,7 @@ export default function App() {
         </footer>
       </aside>
 
-      <main className="stage">
+      <main className={mapOk ? 'stage' : 'stage stage-nomap'}>
         <MapView
           people={mapPeople}
           colors={mapColors}
@@ -443,6 +463,7 @@ export default function App() {
           onPick={onMapPick}
           traffic={traffic}
           live={live}
+          onUnavailable={reason => { setMapOk(false); track('map_unavailable', { reason }); }}
         />
         {picking && (
           <div className="pick-banner" role="status">
@@ -455,7 +476,7 @@ export default function App() {
   );
 }
 
-function PersonRow({ person, color, venues, canRemove, picking, onChange, onRemove, onPickToggle }) {
+function PersonRow({ person, color, venues, canRemove, picking, canPick = true, onChange, onRemove, onPickToggle }) {
   const [locating, setLocating] = useState(false);
   const [err, setErr] = useState('');
 
@@ -473,7 +494,7 @@ function PersonRow({ person, color, venues, canRemove, picking, onChange, onRemo
   };
 
   return (
-    <li className="person" style={{ '--c': color }}>
+    <li className="person" data-person={person.id} style={{ '--c': color }}>
       <div className="person-head">
         <span className="swatch" aria-hidden="true" />
         <input className="name" value={person.name} aria-label="Name" maxLength={24}
@@ -511,9 +532,11 @@ function PersonRow({ person, color, venues, canRemove, picking, onChange, onRemo
         <button type="button" className="link-btn" onClick={useMyLocation} disabled={locating}>
           {locating ? 'Locating…' : 'Use my location'}
         </button>
-        <button type="button" className={'link-btn' + (picking ? ' active' : '')} onClick={onPickToggle}>
-          {picking ? 'Tap the map…' : 'Pick on map'}
-        </button>
+        {canPick && (
+          <button type="button" className={'link-btn' + (picking ? ' active' : '')} onClick={onPickToggle}>
+            {picking ? 'Tap the map…' : 'Pick on map'}
+          </button>
+        )}
         {person.mode !== 'car' && (
           <label className="check small">
             <input type="checkbox" checked={person.discounted} onChange={e => onChange({ discounted: e.target.checked })} />
@@ -803,5 +826,41 @@ function Step({ leg, venue, live, anyLive }) {
       <p className="step-meta">{mins(leg.sec)} min, {fareText(leg.fare)}</p>
       <TrafficTag leg={leg} live={live} anyLive={anyLive} />
     </li>
+  );
+}
+
+const COVERAGE = 'Metro Manila and nearby parts of Cavite, Laguna, Rizal and Bulacan';
+function NoResult({ res, people, category, onEditPerson, onDrive }) {
+  const stuck = res.stuck || [];
+  const what = category === 'any' ? 'place' : CATEGORIES.find(c => c[0] === category)[1].toLowerCase();
+  if (!stuck.length) {
+    return (
+      <div className="error no-result" role="alert">
+        <p>Everyone can reach some spots by commute, but no {what} works for the whole group.
+          {category !== 'any' ? ' Try "Anywhere" as the type of place.' : ' Try a starting point closer to the others, or let someone drive.'}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="error no-result" role="alert">
+      {stuck.map(({ i, why }) => {
+        const p = people[i];
+        if (!p) return null;
+        return (
+          <div key={i} className="stuck">
+            <p>
+              <strong>{p.name}</strong>{p.label ? ` (${p.label})` : ''}{' '}
+              {why === 'no_transit'
+                ? `is too far from any jeepney, bus or train route we know. Halfway covers ${COVERAGE}.`
+                : 'has no commute route to the spots near the middle of the group.'}
+            </p>
+            <div className="stuck-actions">
+              <button type="button" className="secondary small" onClick={() => onEditPerson(i)}>Change {p.name}'s starting point</button>
+              <button type="button" className="secondary small" onClick={() => onDrive(i)}>{p.name} drives instead</button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
