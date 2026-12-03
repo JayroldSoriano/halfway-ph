@@ -256,12 +256,14 @@ export default function App() {
     setChecking(true);
     liveResult(current, { fresh, predicted: !!solved?.opts?.later }).then(l => {
       if (run !== liveRun.current) return;
-      setLive(l.checked ? l : null);
+      setLive(l.checked ? { ...l, result: current } : null);
       setChecking(false);
       if (l.checked) track('live_eta_shown', { max_delay_min: Math.round(Math.max(...l.trips.map(t => t.extra)) / 60), legs_checked: l.checked, rank: selected + 1, refresh: fresh, demo: l.demo });
     }).catch(() => { if (run === liveRun.current) { setLive(null); setChecking(false); } });
   }, [current, traffic, selected, solved?.opts?.later]);
   useEffect(() => { setLive(null); checkLive(false); }, [checkLive]);
+  // The reset above lands a render late, so never pair a new result with the previous one's traffic.
+  const liveNow = live?.result === current ? live : null;
   const onSelectAlt = useCallback(i => {
     const others = results.map((_, k) => k).filter(k => k !== selected);
     setSelected(others[i]);
@@ -425,7 +427,7 @@ export default function App() {
             people={groupPeople}
             colors={colorsForGroup}
             traffic={traffic}
-            live={live}
+            live={liveNow}
             checking={checking}
             onRefresh={() => checkLive(true)}
             later={solved?.opts?.later}
@@ -462,7 +464,7 @@ export default function App() {
           picking={!!picking}
           onPick={onMapPick}
           traffic={traffic}
-          live={live}
+          live={liveNow}
           onUnavailable={reason => { setMapOk(false); track('map_unavailable', { reason }); }}
         />
         {picking && (
