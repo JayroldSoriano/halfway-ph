@@ -42,14 +42,14 @@ jobs:
           curl -fSL --retry 2 --connect-timeout 20 --max-time 1500 -s -S -o ph.osm.pbf https://download.geofabrik.de/asia/philippines-latest.osm.pbf
           ls -la ph.osm.pbf
           osmium extract -b 120.7,14.1,121.4,15.0 ph.osm.pbf -o mm.osm.pbf --overwrite
-          osmium tags-filter mm.osm.pbf r/type=route nwr/shop=mall -o routes.osm.pbf --overwrite
+          osmium tags-filter mm.osm.pbf r/type=route nwr/shop=mall nwr/amenity=parking -o routes.osm.pbf --overwrite
           osmium cat routes.osm.pbf -f opl,add_metadata=false -o routes.opl --overwrite
           export OSM_BASE="$(osmium fileinfo -g header.option.osmosis_replication_timestamp ph.osm.pbf || true)"
           OPL_FILE=routes.opl node scripts/osm/fetch.mjs
 
       - name: Commit if changed
         run: |
-          git add public/data/network.json
+          git add public/data/network.json public/data/parking.json
           if git diff --cached --quiet; then
             echo "No changes."
             exit 0

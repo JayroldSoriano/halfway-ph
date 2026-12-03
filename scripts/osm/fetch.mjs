@@ -2,6 +2,7 @@
 // and writes the routing network to public/data/network.json.
 // Run by the weekly GitHub Action and on demand: `npm run data`.
 import fs from 'node:fs';
+import { parkingPoints, assignParking } from './parking.mjs';
 import path from 'node:path';
 import { buildNetwork } from './build-network.js';
 import { oplToElements } from './opl.js';
@@ -68,6 +69,9 @@ async function download() {
   elements.push(...(await query(`[out:json][timeout:240];${SEL}->.r;way(r.r);out tags;`)).elements);
   elements.push(...(await query(`[out:json][timeout:240];${SEL}->.r;node(r.r);out body;`)).elements);
   elements.push(...(await query(`[out:json][timeout:180];nwr["shop"="mall"]["name"](${BBOX});out center tags;`)).elements);
+  try {
+    elements.push(...(await query(`[out:json][timeout:180];nwr["amenity"="parking"]["access"!~"private|no"](${BBOX});out center tags;`)).elements);
+  } catch (e) { console.warn('parking query failed, keeping the previous parking.json:', e.message); }
   return { osm3s: idsRes.osm3s, elements };
 }
 
@@ -79,3 +83,12 @@ const dest = path.join(root, 'public', 'data', 'network.json');
 fs.mkdirSync(path.dirname(dest), { recursive: true });
 fs.writeFileSync(dest, JSON.stringify(network));
 console.log(`wrote ${dest} (${(fs.statSync(dest).size / 1024).toFixed(0)} KB), OSM data as of ${network.osmBase}`);
+
+// Parking lots near each venue, for drivers.
+const points = parkingPoints(osm.elements);
+if (points.length > 500) {
+  const pk = assignParking(network, points);
+  const pdest = path.join(root, 'public', 'data', 'parking.json');
+  fs.writeFileSync(pdest, JSON.stringify(pk));
+  console.log(`wrote ${pdest}: ${Object.keys(pk.venues).length} venues with parking from ${points.length} lots`);
+} else console.warn(`only ${points.length} parking lots found; parking.json left as is`);
