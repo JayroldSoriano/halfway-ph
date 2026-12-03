@@ -150,6 +150,23 @@ export default function App() {
     () => groupPeople.map(gp => COLORS[people.findIndex(p => p.id === gp.id)] || COLORS[0]),
     [groupPeople, people]);
   const alternatives = useMemo(() => results.filter((_, i) => i !== selected), [results, selected]);
+
+  // live traffic for the shown result
+  const [live, setLive] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const liveRun = useRef(0);
+  const checkLive = useCallback(fresh => {
+    if (!traffic || !current) { setLive(null); return; }
+    const run = ++liveRun.current;
+    setChecking(true);
+    liveResult(current, { fresh }).then(l => {
+      if (run !== liveRun.current) return;
+      setLive(l.checked ? l : null);
+      setChecking(false);
+      if (l.checked) track('live_eta_shown', { max_delay_min: Math.round(Math.max(...l.trips.map(t => t.extra)) / 60), legs_checked: l.checked, rank: selected + 1, refresh: fresh, demo: l.demo });
+    }).catch(() => { if (run === liveRun.current) { setLive(null); setChecking(false); } });
+  }, [current, traffic, selected]);
+  useEffect(() => { setLive(null); checkLive(false); }, [checkLive]);
   const onSelectAlt = useCallback(i => {
     const others = results.map((_, k) => k).filter(k => k !== selected);
     setSelected(others[i]);
@@ -277,6 +294,9 @@ export default function App() {
             people={groupPeople}
             colors={colorsForGroup}
             traffic={traffic}
+            live={live}
+            checking={checking}
+            onRefresh={() => checkLive(true)}
             onShare={share}
             onDirectionsOpen={() => {
               track('directions_opened', { direction_mode: 'transit', rank: selected + 1, venue: current?.venue.name }, { leaving: true });
@@ -305,6 +325,7 @@ export default function App() {
           picking={!!picking}
           onPick={onMapPick}
           traffic={traffic}
+          live={live}
         />
         {picking && (
           <div className="pick-banner" role="status">
@@ -438,23 +459,8 @@ function PlaceField({ person, venues, onChoose }) {
   );
 }
 
-function Results({ result, results, selected, onSelect, people, colors, traffic, onShare, onDirectionsOpen }) {
-  const [live, setLive] = useState(null);
-  const [checking, setChecking] = useState(false);
+function Results({ result, results, selected, onSelect, people, colors, traffic, live, checking, onRefresh, onShare, onDirectionsOpen }) {
   const [, tick] = useState(0);
-  const check = useCallback(fresh => {
-    if (!traffic) return;
-    setChecking(true);
-    let gone = false;
-    liveResult(result, { fresh }).then(l => {
-      if (gone) return;
-      setLive(l.checked ? l : null);
-      setChecking(false);
-      if (l.checked) track('live_eta_shown', { max_delay_min: Math.round(Math.max(...l.trips.map(t => t.extra)) / 60), legs_checked: l.checked, rank: selected + 1, refresh: fresh });
-    }).catch(() => { if (!gone) { setLive(null); setChecking(false); } });
-    return () => { gone = true; };
-  }, [result, traffic, selected]);
-  useEffect(() => { setLive(null); return check(false); }, [check]);
   useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t); }, []);
   const liveTime = i => (live ? live.trips[i].time : result.trips[i].time);
   const delayed = i => live && live.trips[i].extra >= 120;
@@ -476,7 +482,7 @@ function Results({ result, results, selected, onSelect, people, colors, traffic,
             ? `Trips differ by ${mins(longest - shortest)} min. The longer one is ${mins(longest)} min.`
             : `Longest trip is ${mins(longest)} min. Trips are within ${mins(longest - shortest)} min of each other.`}
         </p>
-        {traffic && (live || checking) && <LiveNote live={live} checking={checking} longest={longest} onRefresh={() => check(true)} />}
+        {traffic && (live || checking) && <LiveNote live={live} checking={checking} longest={longest} onRefresh={onRefresh} />}
       </div>
 
       <ul className="bars" aria-label="Travel time per person">
@@ -570,7 +576,7 @@ function LiveNote({ live, checking, longest, onRefresh }) {
       {worst - longest >= 120
         ? <>Live traffic: longest trip is <strong>{mins(worst)} min</strong> right now.</>
         : <>Live traffic: roads on these routes are moving normally.</>}
-      {' '}<span className="live-meta">Updated {ago < 1 ? 'just now' : `${ago} min ago`}. Traffic data © TomTom.</span>
+      {' '}<span className="live-meta">{live.demo ? 'Simulated traffic for this preview.' : <>Updated {ago < 1 ? 'just now' : `${ago} min ago`}. Traffic data © TomTom.</>}</span>
       {' '}<button type="button" className="linkish" onClick={onRefresh} disabled={checking}>{checking ? 'Checking…' : 'Refresh'}</button>
     </p>
   );

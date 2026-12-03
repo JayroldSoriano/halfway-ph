@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { TRAFFIC_TILES } from './lib/traffic.js';
+import { TRAFFIC_TILES, tripKm } from './lib/traffic.js';
 import { track } from './posthog.js';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -44,6 +44,38 @@ class TrafficControl {
   set(on) { this.btn.setAttribute('aria-pressed', String(on)); this.btn.title = on ? 'Hide live traffic' : 'Show live traffic'; }
 }
 
+// Route lines are drawn in a light tint of each person's color, so traffic can sit on top in red and orange.
+function tint(hex, amt = 0.5) {
+  const n = parseInt(hex.slice(1), 16);
+  const mix = c => Math.round(c + (255 - c) * amt);
+  return `rgb(${mix(n >> 16)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)})`;
+}
+const TRAFFIC_COLOR = { moderate: '#E8820C', heavy: '#D3271C' };
+const CAR = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M5.6 6.6A2 2 0 0 1 7.5 5.2h9a2 2 0 0 1 1.9 1.4l1.4 4.2A2 2 0 0 1 21 12.6V17a1 1 0 0 1-1 1h-1a1 1 0 0 1-1-1v-1H6v1a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4.4a2 2 0 0 1 1.2-1.8zm1.9.6-1.1 3.3h11.2l-1.1-3.3zM6.5 12.3a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zm11 0a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4z"/></svg>';
+const minsOf = s => Math.max(1, Math.round(s / 60));
+
+// Where a person's time card sits: about a third of the way along their route from home,
+// so the cards of different people spread out instead of piling up at the meetup spot.
+function cardPoint(trip, origin, venue) {
+  const pts = [[origin.lon, origin.lat]];
+  trip.legs.forEach(l => { if (l.kind === 'ride' && l.path) pts.push(...l.path); });
+  pts.push([venue.lon, venue.lat]);
+  const d = (a, b) => Math.hypot((a[0] - b[0]) * Math.cos((a[1] * Math.PI) / 180), a[1] - b[1]);
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += d(pts[i - 1], pts[i]);
+  let run = 0;
+  const target = total * 0.38;
+  for (let i = 1; i < pts.length; i++) {
+    const seg = d(pts[i - 1], pts[i]);
+    if (run + seg >= target && seg > 0) {
+      const f = (target - run) / seg;
+      return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f];
+    }
+    run += seg;
+  }
+  return pts[pts.length - 1];
+}
+
 function tripLines(trip, origin, venue, color) {
   const feats = [];
   let cur = [origin.lon, origin.lat];
@@ -61,7 +93,8 @@ function tripLines(trip, origin, venue, color) {
   return feats;
 }
 
-export default function MapView({ people, colors, result, alternatives, onSelectAlt, picking, onPick, traffic }) {
+export default function MapView({ people, colors, result, alternatives, onSelectAlt, picking, onPick, traffic, live }) {
+  const cards = useRef([]);
   const [trafficOn, setTrafficOn] = useState(false);
   const trafficCtrl = useRef(null);
   const box = useRef(null);
@@ -92,7 +125,10 @@ export default function MapView({ people, colors, result, alternatives, onSelect
       m.addLayer({ id: 'route-casing', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'ride'],
         layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 7 } });
       m.addLayer({ id: 'route-ride', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'ride'],
-        layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 4 } });
+        layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5 } });
+      m.addSource('jams', { type: 'geojson', data: EMPTY });
+      m.addLayer({ id: 'route-jams', type: 'line', source: 'jams',
+        layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5 } });
       m.addLayer({ id: 'route-walk', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'walk'],
         layout: { 'line-cap': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 2.5, 'line-dasharray': [0.5, 2] } });
       m.fire('halfway:ready');
@@ -159,18 +195,70 @@ export default function MapView({ people, colors, result, alternatives, onSelect
     const draw = () => {
       const src = m.getSource('routes');
       if (!src) return;
-      const feats = result ? result.trips.flatMap((t, i) => tripLines(t, people[i], result.venue, colors[i])) : [];
+      const feats = result ? result.trips.flatMap((t, i) => tripLines(t, people[i], result.venue, tint(colors[i], 0.45))) : [];
       src.setData({ type: 'FeatureCollection', features: feats });
+      const jams = [];
+      if (result && live) {
+        live.trips.forEach(t => t.legs.forEach(l => l && l.segs.forEach(sg => jams.push({
+          type: 'Feature', properties: { color: TRAFFIC_COLOR[sg.level], level: sg.level },
+          geometry: { type: 'LineString', coordinates: sg.coords },
+        }))));
+      }
+      m.getSource('jams')?.setData({ type: 'FeatureCollection', features: jams });
     };
     if (m.getSource('routes')) draw();
     m.on('halfway:ready', draw);
     return () => m.off('halfway:ready', draw);
-  }, [people, colors, result]);
+  }, [people, colors, result, live]);
+
+  // a time card on each person's route: trip time, distance, and the traffic delay when known
+  useEffect(() => {
+    const m = map.current;
+    cards.current.forEach(x => x.remove());
+    cards.current = [];
+    if (!m || !result) return;
+    result.trips.forEach((t, i) => {
+      const p = people[i];
+      if (!p || p.lat == null) return;
+      const lt = live ? live.trips[i] : null;
+      const time = lt ? lt.time : t.time;
+      const el = document.createElement('div');
+      el.className = 'trip-card';
+      el.style.setProperty('--c', colors[i]);
+      const top = document.createElement('div');
+      top.className = 'tc-top';
+      const dot = document.createElement('span');
+      dot.className = 'tc-dot';
+      dot.textContent = (p.name || '?').trim().charAt(0).toUpperCase() || '?';
+      const strong = document.createElement('strong');
+      strong.textContent = `${minsOf(time)} min`;
+      const km = document.createElement('span');
+      km.className = 'tc-km';
+      km.textContent = `${tripKm(t).toFixed(tripKm(t) < 10 ? 1 : 0)} km`;
+      top.append(dot, strong, km);
+      el.appendChild(top);
+      if (lt) {
+        const worst = lt.legs.reduce((a, l) => (l && ['light', 'moderate', 'heavy', 'closed'].indexOf(l.level) > ['light', 'moderate', 'heavy', 'closed'].indexOf(a) ? l.level : a), 'light');
+        const delay = Math.round(lt.extra / 60);
+        const road = lt.legs.some(Boolean);
+        const row = document.createElement('div');
+        row.className = 'tc-traffic ' + (!road ? 'none' : delay < 1 ? 'light' : worst === 'closed' ? 'heavy' : worst);
+        row.innerHTML = CAR;
+        const txt = document.createElement('span');
+        txt.textContent = !road ? 'Train, no traffic' : delay < 1 ? 'No delay' : `+${delay} min`;
+        row.appendChild(txt);
+        el.appendChild(row);
+      }
+      el.title = `${p.name}: ${minsOf(time)} min`;
+      cards.current.push(new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -6] }).setLngLat(cardPoint(t, p, result.venue)).addTo(m));
+    });
+    return () => { cards.current.forEach(x => x.remove()); cards.current = []; };
+  }, [people, colors, result, live]);
 
   // live traffic: a map button, and a raster layer drawn under the route lines
   useEffect(() => {
     const m = map.current;
-    if (!m || !traffic) return;
+    if (!m || traffic !== true) return;
     const ctrl = new TrafficControl(() => setTrafficOn(on => { track('traffic_layer_toggled', { on: !on }); return !on; }));
     trafficCtrl.current = ctrl;
     m.addControl(ctrl, 'top-right');
@@ -179,7 +267,7 @@ export default function MapView({ people, colors, result, alternatives, onSelect
 
   useEffect(() => {
     const m = map.current;
-    if (!m || !traffic) return;
+    if (!m || traffic !== true) return;
     if (trafficCtrl.current) trafficCtrl.current.set(trafficOn);
     const apply = () => {
       if (!m.getSource('traffic')) {
