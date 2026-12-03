@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { TRAFFIC_TILES } from './lib/traffic.js';
+import { track } from './posthog.js';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import mlWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -22,6 +24,26 @@ const FALLBACK_STYLE = {
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
 
+// A map button in MapLibre's own control style that turns the live traffic layer on and off.
+class TrafficControl {
+  constructor(onToggle) { this.onToggle = onToggle; }
+  onAdd() {
+    this.el = document.createElement('div');
+    this.el.className = 'maplibregl-ctrl maplibregl-ctrl-group traffic-ctrl';
+    this.btn = document.createElement('button');
+    this.btn.type = 'button';
+    this.btn.className = 'traffic-btn';
+    this.btn.textContent = 'Traffic';
+    this.btn.title = 'Show live traffic';
+    this.btn.setAttribute('aria-pressed', 'false');
+    this.btn.addEventListener('click', () => this.onToggle());
+    this.el.appendChild(this.btn);
+    return this.el;
+  }
+  onRemove() { this.el.remove(); }
+  set(on) { this.btn.setAttribute('aria-pressed', String(on)); this.btn.title = on ? 'Hide live traffic' : 'Show live traffic'; }
+}
+
 function tripLines(trip, origin, venue, color) {
   const feats = [];
   let cur = [origin.lon, origin.lat];
@@ -39,7 +61,9 @@ function tripLines(trip, origin, venue, color) {
   return feats;
 }
 
-export default function MapView({ people, colors, result, alternatives, onSelectAlt, picking, onPick }) {
+export default function MapView({ people, colors, result, alternatives, onSelectAlt, picking, onPick, traffic }) {
+  const [trafficOn, setTrafficOn] = useState(false);
+  const trafficCtrl = useRef(null);
   const box = useRef(null);
   const map = useRef(null);
   const markers = useRef([]);
@@ -142,6 +166,33 @@ export default function MapView({ people, colors, result, alternatives, onSelect
     m.on('halfway:ready', draw);
     return () => m.off('halfway:ready', draw);
   }, [people, colors, result]);
+
+  // live traffic: a map button, and a raster layer drawn under the route lines
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !traffic) return;
+    const ctrl = new TrafficControl(() => setTrafficOn(on => { track('traffic_layer_toggled', { on: !on }); return !on; }));
+    trafficCtrl.current = ctrl;
+    m.addControl(ctrl, 'top-right');
+    return () => { m.removeControl(ctrl); trafficCtrl.current = null; };
+  }, [traffic]);
+
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !traffic) return;
+    if (trafficCtrl.current) trafficCtrl.current.set(trafficOn);
+    const apply = () => {
+      if (!m.getSource('traffic')) {
+        m.addSource('traffic', { type: 'raster', tiles: TRAFFIC_TILES(), tileSize: 256, minzoom: 8, maxzoom: 18, attribution: 'Traffic © TomTom' });
+        m.addLayer({ id: 'traffic', type: 'raster', source: 'traffic', paint: { 'raster-opacity': 0.85 }, layout: { visibility: 'none' } },
+          m.getLayer('route-casing') ? 'route-casing' : undefined);
+      }
+      m.setLayoutProperty('traffic', 'visibility', trafficOn ? 'visible' : 'none');
+    };
+    if (m.getSource('routes')) apply();
+    m.on('halfway:ready', apply);
+    return () => m.off('halfway:ready', apply);
+  }, [traffic, trafficOn]);
 
   return <div className="map" ref={box} role="region" aria-label="Map" />;
 }
