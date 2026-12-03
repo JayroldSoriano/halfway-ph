@@ -254,7 +254,7 @@ export class Engine {
         kind: 'ride', mode: p.mode, route: route.n || route.l, routeLong: route.l,
         from: this.names[fromStop], to: this.names[s], toward: terminus,
         stops: par.to - par.from, km, fare,
-        sec: rounds[k].arr[s] - startT,
+        sec: rounds[k].arr[s] - startT, wait: p.wait,
         fromLL: [this.lat[fromStop], this.lon[fromStop]], toLL: [this.lat[s], this.lon[s]],
         path: p.s.slice(par.from, par.to + 1).map(i => [this.lon[i], this.lat[i]]),
       });
