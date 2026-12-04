@@ -65,6 +65,14 @@ export class Engine {
     for (const p of this.patterns) {
       p.mode = this.routes[p.r].m;
       p.wait = Math.min(p.h / 2, 600) + (RAIL.has(p.mode) ? RAIL_ACCESS_S : 0);
+      // Road shape (network v3+): decode the delta-encoded lon/lat, so rides draw along the road.
+      if (p.g && p.a) {
+        const shape = new Array(p.g.length / 2);
+        let lon = 0, lat = 0;
+        for (let k = 0; k < p.g.length; k += 2) { lon += p.g[k]; lat += p.g[k + 1]; shape[k / 2] = [lon / 1e5, lat / 1e5]; }
+        p.shape = shape;
+        delete p.g;
+      }
       p.cumKm = [0];
       for (let i = 1; i < p.s.length; i++) {
         const a = p.s[i - 1], b = p.s[i];
@@ -263,7 +271,8 @@ export class Engine {
         stops: par.to - par.from, km, fare,
         sec: rounds[k].arr[s] - startT, wait: p.wait,
         fromLL: [this.lat[fromStop], this.lon[fromStop]], toLL: [this.lat[s], this.lon[s]],
-        path: p.s.slice(par.from, par.to + 1).map(i => [this.lon[i], this.lat[i]]),
+        path: p.shape ? p.shape.slice(p.a[par.from], p.a[par.to] + 1)
+          : p.s.slice(par.from, par.to + 1).map(i => [this.lon[i], this.lat[i]]),
       });
       s = fromStop;
       k -= 1;

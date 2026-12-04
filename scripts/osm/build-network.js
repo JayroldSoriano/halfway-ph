@@ -2,7 +2,8 @@
 // Pure JS (no Node APIs) so it runs in Node, in CI, and in a browser for debugging.
 //
 // Input: Overpass JSON with route relations (out body), their ways (out geom) and member nodes (out body).
-// Output: { v, source, built, osmBase, stops:{lat,lon,name}, routes:[{n,l,m,osm}], patterns:[{r,s,t,h}] }
+// Output: { v, source, built, osmBase, stops:{lat,lon,name}, routes:[{n,l,m,osm}], patterns:[{r,s,t,h,g,a}] }
+// g: road shape as delta-encoded lon/lat ×1e5; a: index into the shape of each stop in s.
 
 import { REGION } from './region.js';
 
@@ -125,6 +126,52 @@ function project(line, p, fromIdx = 0) {
     if (d < best.d) best = { d, along: cum[i] + t * (cum[i + 1] - cum[i]), idx: i };
   }
   return best;
+}
+
+// Road shape between stops, so the map draws each ride along the road instead of straight lines between stops.
+const SHAPE_TOL = 8; // m: Douglas-Peucker tolerance
+function simplify(pts, tol) {
+  if (pts.length < 3) return pts;
+  const kx = Math.cos(pts[0].lat * RAD) * RAD * R, ky = RAD * R;
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [i, j] = stack.pop();
+    const ax = pts[i].lon * kx, ay = pts[i].lat * ky, bx = pts[j].lon * kx - ax, by = pts[j].lat * ky - ay;
+    const len2 = bx * bx + by * by;
+    let best = -1, bi = -1;
+    for (let k = i + 1; k < j; k++) {
+      const px = pts[k].lon * kx - ax, py = pts[k].lat * ky - ay;
+      const t = len2 ? Math.max(0, Math.min(1, (px * bx + py * by) / len2)) : 0;
+      const d = Math.hypot(px - t * bx, py - t * by);
+      if (d > best) { best = d; bi = k; }
+    }
+    if (best > tol) { keep[bi] = 1; stack.push([i, bi], [bi, j]); }
+  }
+  return pts.filter((_, k) => keep[k]);
+}
+/** Shape through the stops at the given distances along the line: { g: delta-encoded lon/lat e5, a: vertex index of each stop }. */
+function shapeFor(line, alongs) {
+  const out = [pointAt(line, alongs[0])], a = [0];
+  let i = 0;
+  for (let k = 1; k < alongs.length; k++) {
+    const lo = alongs[k - 1], hi = alongs[k];
+    const seg = [out[out.length - 1]];
+    while (i < line.cum.length && line.cum[i] <= lo) i++;
+    let j = i;
+    while (j < line.cum.length && line.cum[j] < hi) { seg.push(line.pts[j]); j++; }
+    seg.push(pointAt(line, hi));
+    const simp = simplify(seg, SHAPE_TOL);
+    for (let q = 1; q < simp.length; q++) out.push(simp[q]);
+    a.push(out.length - 1);
+  }
+  const g = [];
+  let plon = 0, plat = 0;
+  for (const p of out) {
+    const lon = Math.round(p.lon * 1e5), lat = Math.round(p.lat * 1e5);
+    g.push(lon - plon, lat - plat); plon = lon; plat = lat;
+  }
+  return { g, a };
 }
 
 function pointAt(line, along) {
@@ -286,7 +333,8 @@ export function buildNetwork(osm, { bbox = REGION } = {}) {
 
     const ref = (tags.ref || '').trim();
     routes.push({ n: ref, l: cleanName(tags), m: mode, osm: rel.id });
-    patterns.push({ r: routes.length - 1, s, t, h: cfg.headway });
+    const shape = shapeFor(line, points.map(p => p.along));
+    patterns.push({ r: routes.length - 1, s, t, h: cfg.headway, g: shape.g, a: shape.a });
   }
 
   // Malls from OSM, deduped (a mall is often mapped as both a node and an outline).
@@ -305,7 +353,7 @@ export function buildNetwork(osm, { bbox = REGION } = {}) {
   for (const r of routes) counts[r.m] = (counts[r.m] || 0) + 1;
   return {
     network: {
-      v: 2,
+      v: 3,
       source: 'OpenStreetMap contributors (ODbL). Route relations and malls for Greater Manila: jeepneys, buses, EDSA Carousel, LRT and MRT.',
       built: new Date().toISOString().slice(0, 10),
       osmBase: osm.osm3s?.timestamp_osm_base || null,
