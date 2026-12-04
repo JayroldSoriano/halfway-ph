@@ -26,16 +26,11 @@ jobs:
         with:
           node-version: 22
 
-      # Primary source: Overpass API (fast when a mirror is healthy).
-      - name: Build from Overpass
-        id: overpass
-        continue-on-error: true
-        timeout-minutes: 15
-        run: node scripts/osm/fetch.mjs
-
-      # Fallback: Geofabrik's daily Philippines extract (~600 MB, ~10 min to download), cut to Greater Manila with osmium (bbox must match scripts/osm/region.js).
+      # Primary source: Geofabrik's daily Philippines extract (~600 MB, ~10 min to download), cut to Greater Manila with osmium
+      # (bbox must match scripts/osm/region.js). Complete data; Overpass answers can come back partial when a server is busy.
       - name: Build from Geofabrik extract
-        if: steps.overpass.outcome != 'success'
+        id: extract
+        continue-on-error: true
         timeout-minutes: 35
         run: |
           set -euo pipefail
@@ -53,6 +48,12 @@ jobs:
           osmium cat routes.osm.pbf -f opl,add_metadata=false -o routes.opl --overwrite
           export OSM_BASE="$(osmium fileinfo -g header.option.osmosis_replication_timestamp ph.osm.pbf || true)"
           OPL_FILE=routes.opl node scripts/osm/fetch.mjs
+
+      # Fallback: Overpass API.
+      - name: Build from Overpass
+        if: steps.extract.outcome != 'success'
+        timeout-minutes: 15
+        run: node scripts/osm/fetch.mjs
 
       - name: Commit if changed
         run: |

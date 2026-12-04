@@ -137,8 +137,10 @@ function straight(A, B) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 console.log(JSON.stringify(stats));
-if (stats.routes < 300) throw new Error(`Only ${stats.routes} routes built; refusing to overwrite the network.`);
 const dest = path.join(root, 'public', 'data', 'network.json');
+// A partial download (a busy server cutting an answer short) must not replace a good network.
+const prevRoutes = fs.existsSync(dest) ? JSON.parse(fs.readFileSync(dest, 'utf8')).routes.length : 0;
+if (stats.routes < 300 || stats.routes < prevRoutes * 0.97) throw new Error(`Only ${stats.routes} routes built (the current network has ${prevRoutes}); refusing to overwrite it.`);
 fs.mkdirSync(path.dirname(dest), { recursive: true });
 fs.writeFileSync(dest, JSON.stringify(network));
 console.log(`wrote ${dest} (${(fs.statSync(dest).size / 1024).toFixed(0)} KB), OSM data as of ${network.osmBase}`);
