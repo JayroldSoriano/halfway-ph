@@ -3,6 +3,7 @@ name: Refresh transit data from OpenStreetMap
 on:
   schedule:
     - cron: '17 19 * * 0' # Mondays 03:17 Manila time
+    - cron: '17 19 * * 3' # Thursdays 03:17, so one failed run doesn't leave the data a week older
   workflow_dispatch:
   push:
     branches: [main]
@@ -39,7 +40,13 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y -qq --no-install-recommends osmium-tool
-          curl -fSL --retry 2 --connect-timeout 20 --max-time 1500 -s -S -o ph.osm.pbf https://download.geofabrik.de/asia/philippines-latest.osm.pbf
+          # Geofabrik first, then the openstreetmap.fr mirror of the same daily extract.
+          ok=""
+          for url in https://download.geofabrik.de/asia/philippines-latest.osm.pbf https://download.openstreetmap.fr/extracts/asia/philippines-latest.osm.pbf; do
+            if curl -fSL --retry 4 --retry-all-errors --retry-delay 30 --connect-timeout 20 --max-time 1500 -s -S -o ph.osm.pbf "$url"; then ok=1; echo "downloaded $url"; break; fi
+            echo "::warning::download failed: $url"
+          done
+          [ -n "$ok" ] || { echo "::error::No OpenStreetMap extract could be downloaded"; exit 1; }
           ls -la ph.osm.pbf
           osmium extract -b 120.7,14.1,121.4,15.0 ph.osm.pbf -o mm.osm.pbf --overwrite
           osmium tags-filter mm.osm.pbf r/type=route nwr/shop=mall nwr/amenity=parking -o routes.osm.pbf --overwrite

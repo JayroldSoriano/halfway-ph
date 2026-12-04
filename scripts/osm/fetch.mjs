@@ -16,6 +16,7 @@ const MIRRORS = [
   'https://overpass.private.coffee/api/interpreter',
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
 ];
 let preferred = 0; // stick with the mirror that last answered
 
@@ -35,7 +36,9 @@ async function query(q) {
           signal: AbortSignal.timeout(240_000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
+        const text = await res.text();
+        if (!text.startsWith('{')) throw new Error('server busy: ' + (text.match(/<strong[^>]*>Error<\/strong>:([^<]*)/)?.[1] || text.slice(0, 80)).trim());
+        const json = JSON.parse(text);
         if (!json.elements?.length) throw new Error('empty result');
         console.log(`  ${url}: ${json.elements.length} elements`);
         preferred = MIRRORS.indexOf(url);
@@ -43,7 +46,7 @@ async function query(q) {
       } catch (e) {
         lastErr = e;
         console.warn(`  ${url} attempt ${attempt} failed: ${e.message}`);
-        await new Promise(r => setTimeout(r, 3000 * attempt));
+        await new Promise(r => setTimeout(r, 15000 * attempt)); // busy mirrors often recover within a minute
       }
     }
   }
