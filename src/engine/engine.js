@@ -274,7 +274,7 @@ export class Engine {
         path: p.shape && p.a[par.to] > p.a[par.from] ? p.shape.slice(p.a[par.from], p.a[par.to] + 1)
           : p.s.slice(par.from, par.to + 1).map(i => [this.lon[i], this.lat[i]]),
         // Where OSM is missing part of the route, the path jumps; the map draws those pieces dashed.
-        gaps: p.shape && p.x ? p.x.filter(i => i >= p.a[par.from] && i < p.a[par.to]).map(i => i - p.a[par.from]) : undefined,
+        gaps: p.shape && p.x ? gapsIn(p.x, p.a[par.from], p.a[par.to]) : undefined,
       });
       s = fromStop;
       k -= 1;
@@ -335,6 +335,16 @@ export function driveTrip(p, v, opts = {}) {
       { kind: 'walk', m: walkM, sec: walkSec, to: v.name, final: true },
     ],
   };
+}
+
+/** Gap ranges ([start, end] pairs in the pattern's shape) that fall in vertices i0..i1, relative to i0. */
+function gapsIn(x, i0, i1) {
+  const out = [];
+  for (let k = 0; k < x.length; k += 2) {
+    const s = Math.max(x[k], i0), e = Math.min(x[k + 1], i1);
+    if (e > s) out.push([s - i0, e - i0]);
+  }
+  return out.length ? out : undefined;
 }
 
 export function solve(engine, people, opts = {}) {

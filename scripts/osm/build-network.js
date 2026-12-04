@@ -152,8 +152,9 @@ function simplify(pts, tol) {
 }
 /**
  * Shape through the stops at the given distances along the line:
- * { g: delta-encoded lon/lat e5, a: vertex index of each stop, x: vertex indices where a gap in the OSM route starts }.
- * A gap is where the relation is missing ways (over 2 km between consecutive points); the map draws it dashed.
+ * { g: delta-encoded lon/lat e5, a: vertex index of each stop, x: [start, end] vertex pairs, flattened, of gaps }.
+ * A gap is where the relation is missing ways (over 2 km between consecutive points). fetch.mjs fills gaps with a
+ * road route where it can; the map draws gaps dashed either way, since that stretch is a guess.
  */
 const GAP_M = 2000;
 function shapeFor(line, alongs) {
@@ -172,7 +173,7 @@ function shapeFor(line, alongs) {
     for (let q = 1; q < seg.length; q++) {
       if (dist(seg[q - 1], seg[q]) > GAP_M) {
         flush();
-        x.push(out.length - 1);
+        x.push(out.length - 1, out.length);
         out.push(seg[q]);
         run = [seg[q]];
       } else run.push(seg[q]);

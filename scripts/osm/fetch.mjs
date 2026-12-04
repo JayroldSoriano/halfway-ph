@@ -80,6 +80,62 @@ async function download() {
 
 const osm = await download();
 const { network, stats } = buildNetwork(osm);
+await fillGaps(network);
+
+/**
+ * Where a route relation is missing ways, its shape jumps in a straight line. Fill each gap with a driving route
+ * from the public OSRM server so the map line follows roads (still drawn dashed: OSM doesn't say which road).
+ */
+async function fillGaps(net) {
+  const cache = new Map();
+  let filled = 0, failed = 0;
+  for (const p of net.patterns) {
+    if (!p.x) continue;
+    // decode
+    const pts = [];
+    for (let k = 0, lon = 0, lat = 0; k < p.g.length; k += 2) { lon += p.g[k]; lat += p.g[k + 1]; pts.push([lon, lat]); }
+    const a = [...p.a], x = [];
+    let shift = 0;
+    for (let k = 0; k < p.x.length; k += 2) {
+      const s = p.x[k] + shift, e = p.x[k + 1] + shift;
+      const A = pts[s], B = pts[e];
+      const key = A.join(',') + ';' + B.join(',');
+      let mid = cache.get(key);
+      if (mid === undefined) {
+        mid = null;
+        try {
+          const url = `https://router.project-osrm.org/route/v1/driving/${A[0] / 1e5},${A[1] / 1e5};${B[0] / 1e5},${B[1] / 1e5}?overview=full&geometries=geojson`;
+          const r = await fetch(url, { headers: { 'User-Agent': 'halfway-ph/1.0 (https://github.com/JayroldSoriano/halfway-ph)' }, signal: AbortSignal.timeout(20000) });
+          const d = r.ok ? await r.json() : null;
+          const c = d?.routes?.[0]?.geometry?.coordinates;
+          // Accept only a plausible road route (not a long detour).
+          if (c && c.length > 2 && d.routes[0].distance < 2.2 * straight(A, B)) mid = c.slice(1, -1).map(([lo, la]) => [Math.round(lo * 1e5), Math.round(la * 1e5)]);
+        } catch { /* keep the straight gap */ }
+        cache.set(key, mid);
+        await new Promise(r => setTimeout(r, 1100)); // public server: about one request a second
+      }
+      if (mid && mid.length) {
+        pts.splice(s + 1, 0, ...mid);
+        for (let i = 0; i < a.length; i++) if (a[i] > s) a[i] += mid.length;
+        shift += mid.length;
+        x.push(s, e + mid.length);
+        filled++;
+      } else { x.push(s, e); failed++; }
+    }
+    // encode
+    const g = [];
+    let plon = 0, plat = 0;
+    for (const [lon, lat] of pts) { g.push(lon - plon, lat - plat); plon = lon; plat = lat; }
+    Object.assign(p, { g, a, x });
+  }
+  console.log(`route gaps: ${filled} filled with a road route, ${failed} left straight`);
+}
+function straight(A, B) {
+  const R = 6371000, toR = Math.PI / 180;
+  const dLat = (B[1] - A[1]) / 1e5 * toR, dLon = (B[0] - A[0]) / 1e5 * toR;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(A[1] / 1e5 * toR) * Math.cos(B[1] / 1e5 * toR) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
 console.log(JSON.stringify(stats));
 if (stats.routes < 300) throw new Error(`Only ${stats.routes} routes built; refusing to overwrite the network.`);
 const dest = path.join(root, 'public', 'data', 'network.json');
