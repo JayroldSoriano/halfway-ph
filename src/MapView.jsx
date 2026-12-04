@@ -273,7 +273,9 @@ export default function MapView({ people, colors, result, alternatives, onSelect
         row.className = 'tc-traffic ' + (!road ? 'none' : delay < 1 ? 'light' : worst === 'closed' ? 'heavy' : worst);
         row.innerHTML = CAR;
         const txt = document.createElement('span');
-        txt.textContent = !road ? (t.driver ? 'Estimated' : 'Train, no traffic') : delay < 1 ? 'No delay' : `+${delay} min`;
+        // "Train, no traffic" only when the trip really is all rail; a later trip's jeep and bus legs aren't checked.
+        const onRoad = t.legs.some(l => l.kind === 'ride' && !/^(lrt1|lrt2|mrt3)$/.test(l.mode));
+        txt.textContent = !road ? (t.driver || onRoad ? 'Estimated' : 'Train, no traffic') : delay < 1 ? 'No delay' : `+${delay} min`;
         row.appendChild(txt);
         el.appendChild(row);
       }
