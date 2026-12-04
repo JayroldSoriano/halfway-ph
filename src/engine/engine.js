@@ -271,8 +271,10 @@ export class Engine {
         stops: par.to - par.from, km, fare,
         sec: rounds[k].arr[s] - startT, wait: p.wait,
         fromLL: [this.lat[fromStop], this.lon[fromStop]], toLL: [this.lat[s], this.lon[s]],
-        path: p.shape ? p.shape.slice(p.a[par.from], p.a[par.to] + 1)
+        path: p.shape && p.a[par.to] > p.a[par.from] ? p.shape.slice(p.a[par.from], p.a[par.to] + 1)
           : p.s.slice(par.from, par.to + 1).map(i => [this.lon[i], this.lat[i]]),
+        // Where OSM is missing part of the route, the path jumps; the map draws those pieces dashed.
+        gaps: p.shape && p.x ? p.x.filter(i => i >= p.a[par.from] && i < p.a[par.to]).map(i => i - p.a[par.from]) : undefined,
       });
       s = fromStop;
       k -= 1;

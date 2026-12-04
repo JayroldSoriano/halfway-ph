@@ -88,7 +88,15 @@ function tripLines(trip, origin, venue, color) {
       if (cur[0] !== start[0] || cur[1] !== start[1]) {
         feats.push({ type: 'Feature', properties: { color, kind: 'walk' }, geometry: { type: 'LineString', coordinates: [cur, start] } });
       }
-      feats.push({ type: 'Feature', properties: { color, kind: 'ride' }, geometry: { type: 'LineString', coordinates: leg.path } });
+      // Pieces OSM doesn't map (leg.gaps) are drawn dashed, like an estimate, instead of a solid line over buildings.
+      const cuts = leg.gaps || [];
+      let from = 0;
+      for (const g of cuts) {
+        if (g > from) feats.push({ type: 'Feature', properties: { color, kind: 'ride' }, geometry: { type: 'LineString', coordinates: leg.path.slice(from, g + 1) } });
+        feats.push({ type: 'Feature', properties: { color, kind: 'estimate' }, geometry: { type: 'LineString', coordinates: leg.path.slice(g, g + 2) } });
+        from = g + 1;
+      }
+      if (from < leg.path.length - 1) feats.push({ type: 'Feature', properties: { color, kind: 'ride' }, geometry: { type: 'LineString', coordinates: leg.path.slice(from) } });
       cur = leg.path[leg.path.length - 1];
     }
   }

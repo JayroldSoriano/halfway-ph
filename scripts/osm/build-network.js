@@ -150,9 +150,14 @@ function simplify(pts, tol) {
   }
   return pts.filter((_, k) => keep[k]);
 }
-/** Shape through the stops at the given distances along the line: { g: delta-encoded lon/lat e5, a: vertex index of each stop }. */
+/**
+ * Shape through the stops at the given distances along the line:
+ * { g: delta-encoded lon/lat e5, a: vertex index of each stop, x: vertex indices where a gap in the OSM route starts }.
+ * A gap is where the relation is missing ways (over 2 km between consecutive points); the map draws it dashed.
+ */
+const GAP_M = 2000;
 function shapeFor(line, alongs) {
-  const out = [pointAt(line, alongs[0])], a = [0];
+  const out = [pointAt(line, alongs[0])], a = [0], x = [];
   let i = 0;
   for (let k = 1; k < alongs.length; k++) {
     const lo = alongs[k - 1], hi = alongs[k];
@@ -161,8 +166,18 @@ function shapeFor(line, alongs) {
     let j = i;
     while (j < line.cum.length && line.cum[j] < hi) { seg.push(line.pts[j]); j++; }
     seg.push(pointAt(line, hi));
-    const simp = simplify(seg, SHAPE_TOL);
-    for (let q = 1; q < simp.length; q++) out.push(simp[q]);
+    // Split at gaps, simplify each run, and remember where each gap starts.
+    let run = [seg[0]];
+    const flush = () => { const simp = simplify(run, SHAPE_TOL); for (let q = 1; q < simp.length; q++) out.push(simp[q]); };
+    for (let q = 1; q < seg.length; q++) {
+      if (dist(seg[q - 1], seg[q]) > GAP_M) {
+        flush();
+        x.push(out.length - 1);
+        out.push(seg[q]);
+        run = [seg[q]];
+      } else run.push(seg[q]);
+    }
+    flush();
     a.push(out.length - 1);
   }
   const g = [];
@@ -171,7 +186,7 @@ function shapeFor(line, alongs) {
     const lon = Math.round(p.lon * 1e5), lat = Math.round(p.lat * 1e5);
     g.push(lon - plon, lat - plat); plon = lon; plat = lat;
   }
-  return { g, a };
+  return x.length ? { g, a, x } : { g, a };
 }
 
 function pointAt(line, along) {
@@ -334,7 +349,7 @@ export function buildNetwork(osm, { bbox = REGION } = {}) {
     const ref = (tags.ref || '').trim();
     routes.push({ n: ref, l: cleanName(tags), m: mode, osm: rel.id });
     const shape = shapeFor(line, points.map(p => p.along));
-    patterns.push({ r: routes.length - 1, s, t, h: cfg.headway, g: shape.g, a: shape.a });
+    patterns.push({ r: routes.length - 1, s, t, h: cfg.headway, ...shape });
   }
 
   // Malls from OSM, deduped (a mall is often mapped as both a node and an outline).
